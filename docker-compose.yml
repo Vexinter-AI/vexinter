@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vexinter
+      POSTGRES_PASSWORD: vexinter
+      POSTGRES_DB: vexinter
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vexinter"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  server:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      VEXINTER_PG_DSN: postgresql://vexinter:vexinter@db:5432/vexinter
+      VEXINTER_AUTO_MIGRATE: "1"
+      VEXINTER_ADAPTERS: "examples.server_adapters:adapters"
+      VEXINTER_ADMIN_TOKEN: "demo-admin-token"  
+      VEXINTER_DEBUG: "1"
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:

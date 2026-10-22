@@ -1,0 +1,37 @@
+# v0 sandbox internal files
+__v0_runtime_loader.js
+__v0_devtools.tsx
+__v0_jsx-dev-runtime.ts
+.snowflake/
+.design-cache/
+.v0-trash/
+.vercel/
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+keyring/
+
+# Dependencias y compilados
+node_modules
+.next/
+.venv
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache
+.ruff_cache/
+
+# Editor y sistema
+.DS_Store
+.vscode
+
+# Laboratorio local de Invoice Ninja (tiene su propio .env con claves)
+invoiceninja-lab/
+
+# Salidas de los bancos de pruebas (resultados, no código)
+bench_*.txt
+traza_*.txt
