@@ -1,15 +1,19 @@
 from __future__ import annotations
+
 import hashlib
 import os
-from cryptography.exceptions import InvalidTag
+import time
 from datetime import datetime
-import time 
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (Ed25519PrivateKey,
-                                                                Ed25519PublicKey)
-from cryptography.hazmat.primitives.asymmetric.x25519 import (X25519PrivateKey,
-                                                              X25519PublicKey)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+)
+from cryptography.hazmat.primitives.asymmetric.x25519 import (
+    X25519PrivateKey,
+    X25519PublicKey,
+)
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import BaseModel
@@ -103,7 +107,7 @@ class AgentKeyMaterial:
     def sign(self, data: bytes) -> str:
         return b64e(self._sign.sign(data))
 
-    def successor(self, grace_s: float = 900.0) -> "AgentKeyMaterial":
+    def successor(self, grace_s: float = 900.0) -> AgentKeyMaterial:
         """Claves nuevas que heredan, por `grace_s` segundos, las de
         descifrado de esta (y las anteriores que sigan vigentes)."""
         nuevo = AgentKeyMaterial()

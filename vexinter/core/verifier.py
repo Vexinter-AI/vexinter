@@ -1,10 +1,15 @@
 from __future__ import annotations
+
 from pydantic import BaseModel
 
-from .conditions import (EvalContext, NodeResult, Outcome, eval_condition,
-                         validate_condition)
+from .conditions import (
+    EvalContext,
+    NodeResult,
+    Outcome,
+    eval_condition,
+    validate_condition,
+)
 from .events import EventDraft, EventType, now
-from .taskrun import TaskRun
 from .tools import SourceRouter
 
 

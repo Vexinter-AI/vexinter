@@ -1,7 +1,8 @@
 from __future__ import annotations
+
 from enum import Enum
 
-from .events import Event, EventDraft, EventType
+from .events import EventDraft, EventType
 from .store import EventQuery
 
 

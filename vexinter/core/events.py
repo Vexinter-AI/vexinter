@@ -1,16 +1,17 @@
 from __future__ import annotations
-from datetime import datetime, timezone
+
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .crypto import canonical_json, hash_payload, sha256_hex
+from .crypto import canonical_json, sha256_hex
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -90,6 +91,6 @@ class Event(EventDraft):
             "payload_hash": self.payload_hash, "prev_hash": self.prev_hash,
         }
 
-    def seal(self) -> "Event":
+    def seal(self) -> Event:
         self.this_hash = sha256_hex(canonical_json(self.hash_material()))
         return self

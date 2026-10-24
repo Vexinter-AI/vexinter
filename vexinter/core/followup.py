@@ -1,10 +1,12 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
+
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .events import EventDraft, EventType, now
-from .taskrun import TaskRun
 from .statemachine import state_from_verdict
+from .taskrun import TaskRun
+
 
 @dataclass
 class _Pending:

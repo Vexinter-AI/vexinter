@@ -106,7 +106,7 @@ def main():
                       _a3(depends_on=("a1",))]))
 
     print("\nConsola: http://localhost:8000/console/login "
-          "(token: demo-admin-token)")
+          "(token: el valor de VEXINTER_ADMIN_TOKEN)")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,13 @@
 from __future__ import annotations
+
 from collections import deque
 
 from pydantic import BaseModel, Field
-from .tools import IndeterminateOutcome, SourceRouter
-from .coordinated import CoordinatedRecovery, PlanFailureOutcome, resolve_path
+
 from .conditions import EvalContext, eval_condition
+from .coordinated import CoordinatedRecovery, PlanFailureOutcome, resolve_path
 from .statemachine import ExecutionState, state_from_verdict
+from .tools import IndeterminateOutcome, SourceRouter
 
 
 class CompensatingSpec(BaseModel):
@@ -59,7 +61,7 @@ class Coordinator:
     recuperación coordinada (§7.3).
     """
 
-    def __init__(self, intermediary, verifier, router: "SourceRouter",
+    def __init__(self, intermediary, verifier, router: SourceRouter,
                  coordinated: CoordinatedRecovery, tracker):
         self._int, self._verifier = intermediary, verifier
         self._router, self._coord, self._tracker = router, coordinated, tracker

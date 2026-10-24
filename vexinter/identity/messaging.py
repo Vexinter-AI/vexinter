@@ -1,5 +1,5 @@
 from __future__ import annotations
-from datetime import datetime
+
 from enum import Enum
 
 from cryptography.exceptions import InvalidSignature
@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..core.events import Event, EventDraft, EventType, now
 from ..core.store import EventQuery
-from .envelope import Envelope, signable_material, sha256_b
+from .envelope import Envelope, sha256_b, signable_material
 from .service import IdentityError, b64d
 
 

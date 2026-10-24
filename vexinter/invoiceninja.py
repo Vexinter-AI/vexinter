@@ -21,9 +21,16 @@ import os
 import httpx
 
 from .core.events import now
-from .core.tools import (IndeterminateOutcome, Observation, OperationClass,
-                         OperationRequest, OperationResult, ToolCompensation,
-                         ToolProbe, ToolSpec)
+from .core.tools import (
+    IndeterminateOutcome,
+    Observation,
+    OperationClass,
+    OperationRequest,
+    OperationResult,
+    ToolCompensation,
+    ToolProbe,
+    ToolSpec,
+)
 
 _STATUS = {"1": "draft", "2": "issued", "5": "voided"}
 _PER_PAGE = 100

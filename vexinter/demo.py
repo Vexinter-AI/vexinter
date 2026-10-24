@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from .core.events import new_id, now
-from .core.tools import (Observation, OperationClass, OperationRequest,
-                         OperationResult, ToolProbe, ToolSpec)
+from .core.tools import (
+    Observation,
+    OperationClass,
+    OperationRequest,
+    OperationResult,
+    ToolProbe,
+    ToolSpec,
+)
 
 
 def _matches(record: dict, where: dict) -> bool:

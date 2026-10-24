@@ -1,13 +1,14 @@
 from __future__ import annotations
+
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from .store import EventQuery
 from .crypto import canonical_json, sha256_hex
 from .events import EventDraft, EventType, new_id
+from .store import EventQuery
 
 try:
     import jsonschema
@@ -540,7 +541,6 @@ class Intermediary:
                                                 returned_event=ret.id))
     def transition(self, *args, **kwargs):
         """Método de compatibilidad para el tracker en decisiones humanas."""
-        pass
 
     def list_tools(self) -> dict[str, ToolSpec]:
         """Catálogo completo: 'sistema.herramienta' → especificación."""

@@ -1,13 +1,13 @@
 from __future__ import annotations
+
 import base64
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel
-
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+from pydantic import BaseModel
 
 from ..core.events import EventDraft, EventType, new_id, now
 from ..core.store import InMemoryEventStore
@@ -281,12 +281,12 @@ class IdentityService:
                     and c.status == CredentialStatus.ACTIVE):
                 self._apply_credential_revocation(c, reason)
 
-    def list_agents(self) -> list["AgentIdentity"]:
+    def list_agents(self) -> list[AgentIdentity]:
         return list(self._agents.values())
 
     @classmethod
     def rebuild(cls, store, credential_ttl_s: float = 3600.0,
-                rotation_grace_s: float = 900.0) -> "IdentityService":
+                rotation_grace_s: float = 900.0) -> IdentityService:
         from ..core.store import EventQuery
         svc = cls(store, credential_ttl_s, rotation_grace_s)
         types = {

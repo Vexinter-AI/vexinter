@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from enum import Enum
 from typing import Any
 
@@ -6,13 +7,17 @@ from pydantic import BaseModel
 
 from .conditions import ConditionError, EvalContext, eval_condition
 from .events import EventDraft, EventType
-from .recovery import (DEFAULT_POLICIES, HumanDecisionQueue, RecoveryCase,
-                       invocation_context, last_invocation)
+from .recovery import (
+    DEFAULT_POLICIES,
+    HumanDecisionQueue,
+    RecoveryCase,
+    invocation_context,
+    last_invocation,
+)
 from .statemachine import ExecutionState, state_from_verdict
 from .store import EventQuery
 from .taskrun import TaskRun
-from .tools import (IndeterminateOutcome, Intermediary, OperationClass,
-                    SourceRouter)
+from .tools import IndeterminateOutcome, Intermediary, OperationClass, SourceRouter
 from .verifier import Verifier
 
 

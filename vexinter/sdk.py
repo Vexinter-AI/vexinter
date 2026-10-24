@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from .core.conditions import (
+    EvalContext,
+    snapshot_key,
+    substitute_refs,
+    validate_condition,
+)
 from .core.coordinator import Plan
-from .core.conditions import (EvalContext, snapshot_key, substitute_refs,
-                              validate_condition)
 from .core.events import EventDraft, EventType, new_id
 from .core.graph import execution_graph
 from .core.runtime import LocalRuntime
@@ -53,7 +57,7 @@ class Task:
         self._run: TaskRun | None = None
         self._last_verdict = None
 
-    def __enter__(self) -> "Task":
+    def __enter__(self) -> Task:
         validate_condition(self.condition)
         run = TaskRun(task_id=new_id("task"), execution_id=new_id("exec"),
                       agent_id=self.agent, objective=self.objective,

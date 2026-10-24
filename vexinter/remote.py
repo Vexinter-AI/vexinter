@@ -8,26 +8,30 @@ el modo embebido y el modo servicio.
 from __future__ import annotations
 
 import hashlib
+import secrets
 import time
 import uuid
-import secrets
 from typing import Any
 
 import httpx
 
-from .core.tools import Provenance
 from .core.coordinator import Plan
 from .core.crypto import canonical_json
 from .core.events import Event
 from .core.recovery import RecoveryCase
 from .core.statemachine import ExecutionState
 from .core.store import ChainAudit
+from .core.tools import Provenance
 from .core.verifier import VerdictResult
-from .identity import (AgentKeyMaterial, Envelope, Rejection,
-                       RejectionReason, build_envelope_for)
-from .identity import Credential
-from .identity.messaging import verify_envelope
+from .identity import (
+    AgentKeyMaterial,
+    Credential,
+    Envelope,
+    Rejection,
+    RejectionReason,
+)
 from .identity.envelope import sha256_b
+from .identity.messaging import verify_envelope
 
 
 class RemoteError(Exception):
@@ -169,7 +173,7 @@ class _ToolNamespace:
 class RemoteTask:
     """Tarea supervisada contra el servicio (misma superficie que Task)."""
 
-    def __init__(self, rt: "RemoteRuntime", *, agent, objective, condition,
+    def __init__(self, rt: RemoteRuntime, *, agent, objective, condition,
                  input=None, snapshot=None, credentials=None):
         self._rt, self.agent = rt, agent
         self.objective, self.condition = objective, condition
@@ -178,7 +182,7 @@ class RemoteTask:
         self._task_id = self._execution_id = None
         self._last_verdict = None
 
-    def __enter__(self) -> "RemoteTask":
+    def __enter__(self) -> RemoteTask:
         r = self._rt._http.request("POST", "/v1/tasks",
             {"agent": self.agent, "objective": self.objective,
              "condition": self.condition, "input": self.input,

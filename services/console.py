@@ -16,10 +16,10 @@ import hashlib
 import hmac
 import html
 import json
-import time
 import os
-from urllib.parse import quote
+import time
 from collections import defaultdict
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -28,7 +28,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 from vexinter.core.events import EventType
 from vexinter.core.graph import execution_graph
 from vexinter.core.metrics import compute_metrics
-from vexinter.core.recovery import CaseStatus, StateError
+from vexinter.core.recovery import StateError
 from vexinter.core.statemachine import VALID, ExecutionState
 from vexinter.core.store import EventQuery
 

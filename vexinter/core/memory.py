@@ -1,12 +1,14 @@
 from __future__ import annotations
+
 import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from vexinter.core.store import EventQuery
+
 from .crypto import canonical_json
 from .events import EventDraft, EventType, new_id, now
-from vexinter.core.store import EventQuery
 
 _TEXTO_MAX = 200
 

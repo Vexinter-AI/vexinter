@@ -25,7 +25,7 @@ import hashlib
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -153,7 +153,7 @@ class FileKeyRing:
                 finally:
                     p.unlink()
             self._base(execution_id).with_suffix(".erased").write_text(
-                datetime.now(timezone.utc).isoformat())
+                datetime.now(UTC).isoformat())
             self._cache.pop(execution_id, None)
             return existia
 

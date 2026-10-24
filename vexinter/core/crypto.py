@@ -1,14 +1,15 @@
 from __future__ import annotations
+
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 GENESIS = "0" * 64
 
 
 def _json_default(o):
     if isinstance(o, datetime):
-        return o.astimezone(timezone.utc).isoformat()
+        return o.astimezone(UTC).isoformat()
     raise TypeError(f"no serializable de forma determinista: {type(o)!r}")
 
 

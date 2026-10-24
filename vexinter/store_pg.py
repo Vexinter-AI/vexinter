@@ -5,9 +5,7 @@ los tests del núcleo pasen contra cualquiera de los dos sin cambios.
 """
 from __future__ import annotations
 
-import threading
 import time
-from datetime import datetime
 from pathlib import Path
 
 from .core.crypto import GENESIS, canonical_json, hash_payload, sha256_hex

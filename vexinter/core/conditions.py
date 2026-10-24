@@ -1,6 +1,8 @@
 from __future__ import annotations
+
 from datetime import datetime
 from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
 from .crypto import canonical_json, hash_payload
@@ -75,7 +77,7 @@ def lookup_path(scope: dict, path: str):
     return cur
 
 
-def substitute_refs(obj, ctx: "EvalContext"):
+def substitute_refs(obj, ctx: EvalContext):
     """Resuelve {"$ref": "cliente.id"} contra el ámbito (input + bindings)."""
     if isinstance(obj, dict):
         if set(obj) == {"$ref"}:
@@ -109,7 +111,7 @@ class NodeResult(BaseModel):
     detail: str | None = None
     evidence: list[Evidence] = Field(default_factory=list)
     sensitive: bool = False        
-    children: list["NodeResult"] = Field(default_factory=list)
+    children: list[NodeResult] = Field(default_factory=list)
 
     def flatten(self) -> list[dict]:
         out = [{"op": self.op, "outcome": self.outcome,

@@ -11,9 +11,15 @@ from .events import EventDraft, EventType, new_id, now
 from .statemachine import ExecutionState, state_from_verdict
 from .store import EventQuery
 from .taskrun import TaskRun
-from .tools import (AmbiguousInvocationError, AuthorizationError, CallContext,
-                    IndeterminateOutcome, Intermediary, OperationClass,
-                    UnknownToolError)
+from .tools import (
+    AmbiguousInvocationError,
+    AuthorizationError,
+    CallContext,
+    IndeterminateOutcome,
+    Intermediary,
+    OperationClass,
+    UnknownToolError,
+)
 
 
 class StateError(Exception): ...

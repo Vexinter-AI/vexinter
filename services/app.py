@@ -16,35 +16,42 @@ Configuración por entorno:
 from __future__ import annotations
 
 import hashlib
-import importlib
-import os
-import time
-import json
 import hmac
+import importlib
+import json
+import os
 import re
-from typing import Any
+import time
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from vexinter.core.conditions import (EvalContext, substitute_refs,
-                                      snapshot_key, validate_condition)
+from vexinter.core.conditions import (
+    EvalContext,
+    snapshot_key,
+    substitute_refs,
+    validate_condition,
+)
+from vexinter.core.crypto import canonical_json, sha256_hex
 from vexinter.core.events import EventDraft, EventType, new_id
 from vexinter.core.graph import execution_graph
 from vexinter.core.metrics import compute_metrics
-from vexinter.core.recovery import StateError
 from vexinter.core.reconstruct import ServerRuntime
-from vexinter.core.statemachine import (ExecutionState, state_from_verdict)
+from vexinter.core.recovery import StateError
+from vexinter.core.statemachine import ExecutionState, state_from_verdict
 from vexinter.core.store import EventQuery, InMemoryEventStore
 from vexinter.core.taskrun import TaskRun
-from vexinter.core.tools import (AmbiguousInvocationError, AuthorizationError,
-                                 CallContext, IndeterminateOutcome,
-                                 UnknownToolError)
-from vexinter.core.verifier import Verifier, VerdictResult
-from vexinter.identity import Rejection, RejectionReason, b64d
-from vexinter.core.crypto import canonical_json, sha256_hex
+from vexinter.core.tools import (
+    AmbiguousInvocationError,
+    AuthorizationError,
+    CallContext,
+    IndeterminateOutcome,
+    UnknownToolError,
+)
+from vexinter.core.verifier import VerdictResult
+from vexinter.identity import Rejection, b64d
 
 MAX_SKEW_S = 300.0
 
@@ -767,7 +774,6 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
 
     @app.get("/v1/cases/{case_id}", dependencies=[Depends(require_admin)])
     def case_detail_json(case_id: str):
-        from .console import preview_case
         case = rt.human_queue.get_case(case_id)
         if case is None:
             raise HTTPException(404, f"caso desconocido: {case_id}")
