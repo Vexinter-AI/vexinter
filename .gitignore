@@ -35,3 +35,5 @@ invoiceninja-lab/
 # Salidas de los bancos de pruebas (resultados, no código)
 bench_*.txt
 traza_*.txt
+# Interfaz compilada
+dist/

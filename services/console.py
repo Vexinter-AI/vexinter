@@ -17,6 +17,8 @@ import hmac
 import html
 import json
 import time
+import os
+from urllib.parse import quote
 from collections import defaultdict
 
 from fastapi import APIRouter, Request
@@ -32,6 +34,52 @@ from vexinter.core.store import EventQuery
 
 SESSION_TTL_S = 8 * 3600
 COOKIE = "vex_console"
+
+def _q(texto) -> str:
+    """Mensaje para la URL de una redirección: codificado como URL, no como
+    HTML."""
+    return quote(str(texto), safe="")
+
+
+class LoginLimiter:
+    """Límite de intentos fallidos de acceso, por origen.
+
+    Tras `max_fails` fallos dentro de `window_s` segundos, ese origen queda
+    bloqueado `lock_s` segundos (incluso con el token correcto). Es por origen
+    y en memoria: detrás de un proxy inverso todos los accesos comparten la
+    dirección del proxy, y un reinicio lo borra.
+    """
+
+    def __init__(self, max_fails: int = 5, window_s: float = 900.0,
+                 lock_s: float = 900.0, clock=time.monotonic) -> None:
+        self._max, self._window, self._lock_s = max_fails, window_s, lock_s
+        self._clock = clock
+        self._fails: dict[str, list[float]] = {}
+        self._locked: dict[str, float] = {}
+
+    def blocked(self, key: str) -> float:
+        """Segundos que faltan para que ese origen pueda volver a intentar."""
+        resto = self._locked.get(key, 0.0) - self._clock()
+        if resto <= 0:
+            self._locked.pop(key, None)
+            return 0.0
+        return resto
+
+    def failure(self, key: str) -> None:
+        t = self._clock()
+        vivos = [x for x in self._fails.get(key, []) if t - x < self._window]
+        vivos.append(t)
+        self._fails[key] = vivos
+        if len(vivos) >= self._max:
+            self._locked[key] = t + self._lock_s
+            self._fails.pop(key, None)
+        if len(self._fails) > 10_000:                # no crecer sin límite
+            self._fails = {k: v for k, v in self._fails.items()
+                           if v and t - v[-1] < self._window}
+
+    def success(self, key: str) -> None:
+        self._fails.pop(key, None)
+        self._locked.pop(key, None)
 
 def _sign(token: str, name: str, exp: int) -> str:
     return hmac.new(token.encode(), f"{name}.{exp}".encode(),
@@ -118,10 +166,10 @@ def svg_graph(graph: dict) -> str:
     for e in fwd:
         preds[e["target"]].append(e["source"])
     rank: dict[str, int] = {}
-    def _rank(nid: str, seen: frozenset) -> int:            
+    def _rank(nid: str, seen: frozenset) -> int:
         if nid in rank:
             return rank[nid]
-        if nid in seen:                                      
+        if nid in seen:
             return 0
         ps = preds.get(nid, [])
         rank[nid] = 0 if not ps else max(_rank(p, seen | {nid}) for p in ps) + 1
@@ -161,7 +209,7 @@ def svg_graph(graph: dict) -> str:
         "path.edge{fill:none;stroke-width:1.6}"
         "</style>",
     ]
-    for e in fwd:                                 
+    for e in fwd:
         if e["source"] not in pos or e["target"] not in pos:
             continue
         x1, y1 = pos[e["source"]]; x2, y2 = pos[e["target"]]
@@ -170,7 +218,7 @@ def svg_graph(graph: dict) -> str:
             f"d='M{x1 + W},{y1 + H / 2} C{x1 + W + 40},{y1 + H / 2} "
             f"{x2 - 40},{y2 + H / 2} {x2},{y2 + H / 2}' marker-end='url(#arr)'>"
             f"<title>{_esc(e['rel'])}</title></path>")
-    for e in back:                  
+    for e in back:
         if e["source"] not in pos or e["target"] not in pos:
             continue
         x1, y1 = pos[e["source"]]; x2, y2 = pos[e["target"]]
@@ -698,6 +746,15 @@ def build_console_router(rt) -> APIRouter:
     async def login(request: Request):
         form = await request.form()
         tokens = request.app.state.console_tokens
+        limiter = request.app.state.login_limiter
+        origen = request.client.host if request.client else "?"
+        espera = limiter.blocked(origen)
+        if espera > 0:
+            resp = _page("login.html",
+                         err=f"demasiados intentos: probá de nuevo en "
+                             f"{int(espera) + 1} s")
+            resp.status_code = 429
+            return resp
         dado = str(form.get("token") or "").encode()
         if tokens is not None:
             elegido = None
@@ -705,11 +762,14 @@ def build_console_router(rt) -> APIRouter:
                 if hmac.compare_digest(dado, tok.encode()):
                     elegido = nombre
             if elegido is not None:
+                limiter.success(origen)
                 resp = RedirectResponse("/console", status_code=303)
                 resp.set_cookie(COOKIE, _issue(tokens[elegido], elegido),
                                 httponly=True, samesite="lax",
+                                secure=request.app.state.cookie_secure,
                                 max_age=SESSION_TTL_S)
                 return resp
+        limiter.failure(origen)
         return _page("login.html", err="token incorrecto")
 
     def _tasks_rows(state: str | None = None):
@@ -734,9 +794,7 @@ def build_console_router(rt) -> APIRouter:
 
     def _msg(request, default: str | None = None, err: bool = False):
         m = request.query_params.get("msg", default)
-        if m and not err:
-            m = _esc(m)
-        return m
+        return m[:300] if m else m
 
     @r.get("/console")
     def dashboard(request: Request):
@@ -781,7 +839,7 @@ def build_console_router(rt) -> APIRouter:
         run = rt.runs.get(task_id)
         if run is None:
             return RedirectResponse(
-                "/console/tasks?msg=" + _esc(f"tarea desconocida: {task_id}"),
+                "/console/tasks?msg=" + _q(f"tarea desconocida: {task_id}"),
                 status_code=303)
         evs = rt.store.query(EventQuery(task_id=task_id, limit=10_000))
         state = rt.tracker.current(run.execution_id)
@@ -882,13 +940,13 @@ def build_console_router(rt) -> APIRouter:
             v = rt.human_queue.decide(case_id, action, operator)
         except StateError as e:
             return RedirectResponse(
-                "/console/cases?msg=" + _esc(str(e)), status_code=303)
+                "/console/cases?msg=" + _q(str(e)), status_code=303)
         ev = rt.store.get(case.history[-1]) if case.history else None
         note = ((ev.payload or {}).get("note")
                 or (ev.payload or {}).get("motivo") or "decisión ejecutada")
         status = f"veredicto tras la decisión: {v.status}" if v else ""
         return RedirectResponse(
-            "/console/cases?msg=" + _esc(f"{action}: {note}. {status}"),
+            "/console/cases?msg=" + _q(f"{action}: {note}. {status}"),
             status_code=303)
 
     @r.get("/console/agents")
@@ -933,7 +991,7 @@ def build_console_router(rt) -> APIRouter:
                                      allowed_recipients=csv(
                                          "allowed_recipients"))
         except Exception as e:
-            return RedirectResponse("/console/agents?msg=" + _esc(str(e)),
+            return RedirectResponse("/console/agents?msg=" + _q(str(e)),
                                     status_code=303)
         return RedirectResponse("/console/agents?msg=agente+registrado",
                                 status_code=303)
@@ -946,7 +1004,7 @@ def build_console_router(rt) -> APIRouter:
         try:
             rt.identity.revoke_credential(cid, f.get("reason", ""))
         except Exception as e:
-            return RedirectResponse("/console/agents?msg=" + _esc(str(e)),
+            return RedirectResponse("/console/agents?msg=" + _q(str(e)),
                                     status_code=303)
         return RedirectResponse(
             "/console/agents?msg=credencial+revocada", status_code=303)
@@ -959,7 +1017,7 @@ def build_console_router(rt) -> APIRouter:
         try:
             rt.identity.revoke_instance(iid, f.get("reason", ""))
         except Exception as e:
-            return RedirectResponse("/console/agents?msg=" + _esc(str(e)),
+            return RedirectResponse("/console/agents?msg=" + _q(str(e)),
                                     status_code=303)
         return RedirectResponse(
             "/console/agents?msg=instancia+revocada+(sus+credenciales+también)",
@@ -994,4 +1052,8 @@ def mount_console(app, rt, admin_token: str | None, dev_mode: bool,
         return
     else:
         app.state.console_tokens = tokens
+    app.state.login_limiter = LoginLimiter(
+        max_fails=int(os.environ.get("VEXINTER_LOGIN_MAX_FAILS", "5")),
+        lock_s=float(os.environ.get("VEXINTER_LOGIN_LOCK_S", "900")))
+    app.state.cookie_secure = os.environ.get("VEXINTER_COOKIE_SECURE") == "1"
     app.include_router(build_console_router(rt))

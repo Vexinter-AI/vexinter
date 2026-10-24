@@ -14,7 +14,7 @@ const Guard = ({ children }) => getToken() ? children
   : <Navigate to="/login" replace />;
 
 export default function App() {
-  return <ThemeProvider><BrowserRouter>
+  return <ThemeProvider><BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route element={<Layout />}>

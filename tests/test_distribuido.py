@@ -860,8 +860,11 @@ def test_un_caso_cerrado_no_resucita_tras_reiniciar():
     assert adm2.remote.pending_cases() == []
 
 
-def test_sin_token_de_administracion_la_consola_queda_deshabilitada():
+def test_sin_token_de_administracion_la_consola_queda_deshabilitada(monkeypatch):
     from fastapi.testclient import TestClient
+    for v in ("VEXINTER_ADMIN_TOKEN", "VEXINTER_OPERATOR_TOKENS",
+              "VEXINTER_DEV_MODE"):
+        monkeypatch.delenv(v, raising=False)
     app = make_app(store=InMemoryEventStore(), adapters=[CrmSystem()],
                    dev_mode=False, admin_token=None)
     assert TestClient(app).get("/console").status_code == 404

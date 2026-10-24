@@ -50,7 +50,7 @@ MAX_SKEW_S = 300.0
 
 
 class TaskBody(BaseModel):
-    agent: str | None = None         
+    agent: str | None = None
     objective: str
     condition: dict
     input: dict = Field(default_factory=dict)
@@ -150,7 +150,7 @@ def _load_adapters(spec: str | None):
             continue
         mod_name, _, attr = part.partition(":")
         obj = getattr(importlib.import_module(mod_name.strip()), attr.strip())
-        produced = obj()                  
+        produced = obj()
         out.extend(produced if isinstance(produced, list) else [produced])
     return out
 
@@ -251,7 +251,7 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
             cred = rt.identity.assert_credential_valid(cred_id)
         except Exception as e:
             raise HTTPException(401, f"credencial inválida: {e}")
-        
+
         body = await request.body()
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -314,7 +314,7 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
 
     @app.post("/v1/tasks")
     def create_task(b: TaskBody, _p=Depends(principal)):
-        validate_condition(b.condition)                 
+        validate_condition(b.condition)
         agent = _p.agent_id if _p is not None else b.agent
         if agent is None:
             raise HTTPException(400, "se requiere agente o credencial")
@@ -333,7 +333,7 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
         rt.store.append(EventDraft(
             type=EventType.EXECUTION_STARTED, task_id=run.task_id,
             execution_id=run.execution_id), stream=run.stream)
-        ectx = EvalContext(run.input, {})         
+        ectx = EvalContext(run.input, {})
         for s in b.snapshot:
             q = substitute_refs(s["query"], ectx)
             obs = rt.router.observe(s["system"], q)
@@ -767,7 +767,7 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
 
     @app.get("/v1/cases/{case_id}", dependencies=[Depends(require_admin)])
     def case_detail_json(case_id: str):
-        from .console import preview_case                    
+        from .console import preview_case
         case = rt.human_queue.get_case(case_id)
         if case is None:
             raise HTTPException(404, f"caso desconocido: {case_id}")
@@ -851,23 +851,40 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
         try:
             from .console import mount_console
             mount_console(app, rt, admin_token, dev_mode, operators)
-        except ImportError:        
+        except ImportError:
             import logging
             logging.getLogger("vexinter").warning(
                 "jinja2 no está instalado: consola desactivada "
                 "(pip install 'vexinter[server]')")
 
     from pathlib import Path
-    ui_dist = Path(__file__).resolve().parent.parent / "ui" / "dist"
+    ui_dist = Path(os.environ.get("VEXINTER_UI_DIST") or (
+        Path(__file__).resolve().parent.parent / "vexinter" / "app" / "dist"))
     if ui_dist.is_dir():
         from fastapi.staticfiles import StaticFiles
-        app.mount("/ui", StaticFiles(directory=str(ui_dist), html=True))
+        from starlette.exceptions import HTTPException as _HTTPError
+
+        class _SPAStatic(StaticFiles):
+            """Sirve la interfaz. Una ruta del cliente (sin extensión) que no
+            es un archivo devuelve index.html, para que recargar /app/tasks/x
+            funcione. Un archivo que falta sigue siendo 404."""
+
+            async def get_response(self, path, scope):
+                try:
+                    return await super().get_response(path, scope)
+                except _HTTPError as e:
+                    if (e.status_code == 404
+                            and "." not in path.rsplit("/", 1)[-1]):
+                        return await super().get_response("index.html", scope)
+                    raise
+
+        app.mount("/app", _SPAStatic(directory=str(ui_dist), html=True))
     return app
 
 
 def InMemorySequenceGuard_safe(store):
     """Elige el guard según el tipo de store, sin exigir psycopg."""
-    retention = 2 * MAX_SKEW_S + 60       
+    retention = 2 * MAX_SKEW_S + 60
     from vexinter.core.store import InMemorySequenceGuard
     if hasattr(store, "_pool"):
         from vexinter.store_pg import PostgresSequenceGuard
@@ -877,6 +894,6 @@ def InMemorySequenceGuard_safe(store):
 
 app = make_app()
 
-if __name__ == "__main__":                        
+if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)

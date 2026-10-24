@@ -15,7 +15,7 @@ def _json_default(o):
 def canonical_json(obj) -> str:
     """Serialización canónica: claves ordenadas, sin espacios."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, default=_json_default)
+                    ensure_ascii=False, default=_json_default)
 
 
 def sha256_hex(s: str) -> str:
