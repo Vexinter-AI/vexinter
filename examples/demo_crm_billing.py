@@ -37,7 +37,7 @@ def escenario_1():
                   objective="Crear un cliente y generar su factura",
                   condition=CONDICION, input={"email": DATOS["email"]}) as t:
         cliente = t.tools.crm.create_customer(DATOS)              
-        factura = t.tools.billing.create_invoice(                  
+        t.tools.billing.create_invoice(                  
             {"customer_id": cliente.id, "amount": 100})
         r = t.verify()                                             
         print("  verificación inicial:", r.status)                 
@@ -55,7 +55,7 @@ def escenario_2():
                   objective="Crear un cliente y generar su factura",
                   condition=CONDICION, input={"email": DATOS["email"]}) as t:
         cliente = t.tools.crm.create_customer(DATOS)
-        factura = t.tools.billing.create_invoice(
+        t.tools.billing.create_invoice(
             {"customer_id": cliente.id, "amount": 100})
         r = t.verify()
         print("  verificación inicial:", r.status)          
@@ -72,7 +72,7 @@ def escenario_3():
                   objective="Crear un cliente y generar su factura",
                   condition=CONDICION, input={"email": DATOS["email"]}) as t:
         cliente = t.tools.crm.create_customer(DATOS)
-        factura = t.tools.billing.create_invoice(
+        t.tools.billing.create_invoice(
             {"customer_id": cliente.id, "amount": 100})
         t.verify()                                          
         case = t.recover(failed_tool="billing.create_invoice")

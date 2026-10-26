@@ -50,7 +50,7 @@ def test_el_contenido_personal_no_queda_en_claro_en_el_registro():
 
 
 def test_el_flujo_de_recuperacion_funciona_igual_con_privacidad():
-    rt, ps, inner = _rt(billing=BillingAdapter(fail_first=1))
+    rt, _ps, _inner = _rt(billing=BillingAdapter(fail_first=1))
     with _tarea(rt) as t:
         c = t.tools.crm.create_customer(DATOS)
         t.tools.billing.create_invoice({"customer_id": c.id, "amount": 100})
@@ -61,14 +61,14 @@ def test_el_flujo_de_recuperacion_funciona_igual_con_privacidad():
 
 
 def test_borrar_destruye_el_contenido_y_la_cadena_sigue_valida():
-    rt, ps, inner = _rt()
+    rt, ps, _inner = _rt()
     eid, _ = _alta_completa(rt)
     assert ps.erase(eid, reason="pedido del titular") is True
     evs = ps.query(EventQuery(execution_id=eid, limit=100_000))
     assert EMAIL not in json.dumps([e.payload for e in evs], default=str)
-    creado = [e for e in evs if e.type == EventType.TASK_CREATED][0]
+    creado = next(e for e in evs if e.type == EventType.TASK_CREATED)
     assert "input" in creado.payload["_redactado"]
-    invocada = [e for e in evs if e.type == EventType.TOOL_INVOKED][0]
+    invocada = next(e for e in evs if e.type == EventType.TOOL_INVOKED)
     assert invocada.payload["tool"] == "crm.create_customer"   # estructura
     assert "args" not in invocada.payload
     assert "args" in invocada.payload["_redactado"]

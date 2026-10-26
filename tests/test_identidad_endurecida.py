@@ -1,9 +1,9 @@
 import pytest
 
 from vexinter.core.store import InMemoryEventStore
+from vexinter.identity import AgentKeyMaterial
 from vexinter.identity.authorizer import IdentityAwareAuthorizer
 from vexinter.identity.service import IdentityError, IdentityService
-from vexinter.identity import AgentKeyMaterial
 
 
 def _credencial(svc, agente, tools=None, recipients=None):

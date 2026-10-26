@@ -1,16 +1,14 @@
 import asyncio
-import httpx
-import pytest
 
-from vexinter import Vexinter
-from vexinter.core.crypto import canonical_json
-from vexinter.core.store import InMemoryEventStore
-from vexinter.demo import BillingSystem, CrmSystem, NotifierSystem
-from vexinter.identity import AgentKeyMaterial
-from services.app import make_app
+import httpx
 
 from examples.demo_coordinado import condicion_coordinada, plan_3pasos
 from examples.demo_identidad import COND, DATOS
+from services.app import make_app
+from vexinter import Vexinter
+from vexinter.core.store import InMemoryEventStore
+from vexinter.demo import BillingSystem, CrmSystem, NotifierSystem
+from vexinter.identity import AgentKeyMaterial
 
 EMAIL = DATOS["email"]
 

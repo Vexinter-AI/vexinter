@@ -20,8 +20,7 @@ from datetime import timedelta
 from examples.demo_coordinado import condicion_coordinada
 from vexinter import Vexinter
 from vexinter.core.events import now
-from vexinter.core.tools import (IndeterminateOutcome, Observation,
-                                 OperationRequest)
+from vexinter.core.tools import IndeterminateOutcome, Observation, OperationRequest
 from vexinter.demo import BillingSystem, CrmSystem
 
 

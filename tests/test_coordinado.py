@@ -1,13 +1,17 @@
-from vexinter import Vexinter
-from vexinter.core.recovery import CaseStatus
-from vexinter.core.events import EventType, now
 from datetime import timedelta
-from vexinter.core.statemachine import (ExecutionState, VALID,
-                                        derive_execution_state)
-from vexinter.demo import BillingSystem, CrmSystem, NotifierSystem
+
+from examples.demo_coordinado import (
+    DATOS,
+    condicion_coordinada,
+    plan_2pasos,
+    plan_3pasos,
+)
+from vexinter import Vexinter
+from vexinter.core.events import EventType, now
+from vexinter.core.recovery import CaseStatus
+from vexinter.core.statemachine import VALID, ExecutionState, derive_execution_state
 from vexinter.core.tools import IndeterminateOutcome, OperationResult
-from examples.demo_coordinado import (DATOS, condicion_coordinada,
-                                      plan_2pasos, plan_3pasos)
+from vexinter.demo import BillingSystem, CrmSystem, NotifierSystem
 
 
 def _vex(*adapters):

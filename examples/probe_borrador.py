@@ -9,7 +9,7 @@ URL = os.environ.get("INVOICENINJA_URL", "").rstrip("/")
 TOKEN = os.environ.get("INVOICENINJA_API_TOKEN", "")
 if not URL or not TOKEN:
     sys.exit("Faltan INVOICENINJA_URL e INVOICENINJA_API_TOKEN en el entorno.")
-if not (URL.startswith("http://localhost") or URL.startswith("http://127.0.0.1")):
+if not (URL.startswith(("http://localhost", "http://127.0.0.1"))):
     sys.exit("Esta sonda solo corre contra una instancia local de laboratorio.")
 
 http = httpx.Client(

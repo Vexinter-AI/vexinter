@@ -1,39 +1,44 @@
 import { Reveal } from './reveal'
 import { SectionHeading } from './section-heading'
 
-const code = `import { Vexinter } from "@vexinter/sdk"
+const code = `from vexinter import Vexinter
+import os
 
-const vx = new Vexinter({ apiKey: process.env.VEXINTER_KEY })
+vx = Vexinter(api_key=os.environ["VEXINTER_KEY"])
 
-const agent = await vx.agents.register({
-  name: "billing-agent",
-  scopes: ["payments:refund"],
-})
+# Tarea supervisada con condición declarativa y snapshot de estado
+with vx.task(
+    agent="billing-agent",
+    objective="Reembolsar factura y verificar consistencia",
+    condition={
+        "op": "equals",
+        "a": {"from": "billing", "path": "status"},
+        "b": "refunded"
+    },
+    snapshot=[{"system": "billing", "query": {"type": "invoice", "id": "inv_9281"}}]
+) as t:
+    # Invocación de herramientas con idempotencia y trazabilidad
+    t.tools.billing.refund(order_id="ord_9281", amount=4900)
+    
+    # Verificación automática del cumplimiento del objetivo
+    verdict = t.verify()
+    if verdict.status == "cumplida":
+        print("Operación verificada y registrada de forma inmutable.")`
 
-const result = await agent.verify({
-  action: "payments.refund",
-  input: { orderId: "ord_9281", amount: 4900 },
-})
-
-if (result.approved) {
-  await agent.memory.write({ kind: "episodic", data: result.trace })
-  await agent.channel("ops-agent").send({ type: "refund.done", ref: result.id })
-}`
-
-const TOKEN = /("[^"]*"|\b(?:import|from|const|await|new|if)\b)/g
+const TOKEN = /("[^"]*"|\b(?:from|import|with|as|if|print)\b)/g
 
 function highlight(line: string) {
   return line.split(TOKEN).map((part, i) => {
     if (part.startsWith('"')) return <span key={i} className="text-accent">{part}</span>
-    if (/^(import|from|const|await|new|if)$/.test(part)) return <span key={i} className="text-primary">{part}</span>
+    if (/^(from|import|with|as|if|print)$/.test(part)) return <span key={i} className="text-primary">{part}</span>
     return <span key={i}>{part}</span>
   })
 }
 
 const features = [
-  { title: 'SDK tipado', body: 'TypeScript y Python, con tipos generados desde tus políticas.' },
-  { title: 'Agnóstico al modelo', body: 'Funciona con cualquier LLM, framework de agentes o runtime.' },
-  { title: 'Trazas completas', body: 'Cada verificación devuelve una traza firmada que puedes auditar.' },
+  { title: 'Condiciones declarativas', body: 'Define invariantes de negocio que el sistema verifica automáticamente tras cada acción.' },
+  { title: 'Snapshots de estado', body: 'Captura el estado previo y posterior de sistemas externos para detectar discrepancias y falsos éxitos.' },
+  { title: 'Trazabilidad y reintentos', body: 'Idempotencia estricta por operación lógica y recuperación ante fallos parciales o efectos ambiguos.' },
 ]
 
 export function Developers() {
@@ -66,7 +71,7 @@ export function Developers() {
               <span className="size-2.5 rounded-full bg-muted-foreground/40" />
               <span className="size-2.5 rounded-full bg-muted-foreground/40" />
               <span className="size-2.5 rounded-full bg-muted-foreground/40" />
-              <span className="ml-3 font-mono text-xs text-muted-foreground">agent.ts</span>
+              <span className="ml-3 font-mono text-xs text-muted-foreground">task_run.py</span>
             </div>
             <pre className="overflow-x-auto p-5 font-mono text-[13px] leading-6">
               <code>

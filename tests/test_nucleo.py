@@ -1,17 +1,22 @@
-from datetime import timedelta
-from datetime import timezone
+from datetime import UTC, timedelta
 from datetime import datetime as _dt
-from vexinter.core.tools import (IndeterminateOutcome, Observation, OperationClass, OperationResult, ToolCompensation, ToolSpec)
 
+from examples.demo_crm_billing import CONDICION, DATOS
 from vexinter import Vexinter
-from vexinter.core.crypto import hash_payload
+from vexinter.core.coordinated import CoordinatedRecovery
+from vexinter.core.coordinator import Step
 from vexinter.core.events import EventDraft, EventType, now
 from vexinter.core.recovery import CaseStatus
 from vexinter.core.store import EventQuery, InMemoryEventStore
+from vexinter.core.tools import (
+    IndeterminateOutcome,
+    Observation,
+    OperationClass,
+    OperationResult,
+    ToolCompensation,
+    ToolSpec,
+)
 from vexinter.demo import BillingAdapter, CrmAdapter
-from examples.demo_crm_billing import CONDICION, DATOS
-from vexinter.core.coordinated import CoordinatedRecovery
-from vexinter.core.coordinator import Step
 
 
 def test_alteracion_del_registro_es_detectada():
@@ -78,6 +83,7 @@ def test_decision_humana_reverifica_antes_de_ejecutar():
 def test_condiciones_maliciosas_son_rechazadas():
     """§4.2: el DSL no permite operaciones arbitrarias."""
     import pytest
+
     from vexinter.core.conditions import ConditionError, validate_condition
     with pytest.raises(ConditionError):
         validate_condition({"op": "ejecutar_sql", "query": "DROP TABLE"})
@@ -135,7 +141,7 @@ class _FlakyAdapter:
         return OperationResult(ok=True, data={"n": self.calls})
 
     def observe(self, query):
-        return Observation(data=None, observed_at=_dt.now(timezone.utc),
+        return Observation(data=None, observed_at=_dt.now(UTC),
                            source="flaky")
 
 
@@ -156,6 +162,7 @@ def test_llamada_identica_tras_fallo_reutiliza_la_clave():
 def test_last_invocation_exige_precision_con_operaciones_distintas():
     """Dos operaciones distintas de la misma herramienta: no se adivina."""
     import pytest
+
     from vexinter.core.recovery import last_invocation
     vex = Vexinter(embedded=True, adapters=[_FlakyAdapter()])
     with vex.task(agent="a", objective="o", condition=CONDICION,
@@ -252,13 +259,14 @@ class _SeCaeAdapter:
         return OperationResult(ok=True, data={"n": self.calls})
 
     def observe(self, query):
-        return Observation(data=None, observed_at=_dt.now(timezone.utc),
+        return Observation(data=None, observed_at=_dt.now(UTC),
                            source="boom")
 
 
 def test_invocacion_previa_sin_resultado_no_se_repite_si_no_es_idempotente():
     """Se desconoce si el efecto ocurrió: no se adivina, se avisa."""
     import pytest
+
     from vexinter.core.tools import AmbiguousInvocationError
     adapter = _SeCaeAdapter()
     vex = Vexinter(embedded=True, adapters=[adapter])
@@ -362,6 +370,7 @@ def test_un_valor_informado_por_la_herramienta_no_cuenta_como_evidencia():
 
 def test_los_nombres_reservados_no_pueden_usarse_como_binding():
     import pytest
+
     from vexinter.core.conditions import ConditionError, validate_condition
     for nombre in ("input", "steps"):
         with pytest.raises(ConditionError):
@@ -519,7 +528,7 @@ class _PierdeRespuestaSinIdemTest:
         return OperationResult(ok=True, data={"n": self.efectos})
 
     def observe(self, query):
-        return Observation(data=None, observed_at=_dt.now(timezone.utc),
+        return Observation(data=None, observed_at=_dt.now(UTC),
                            source="sinidem")
 
 
@@ -604,7 +613,7 @@ class _Almacen:
         where = query.get("where", {})
         data = [e for e in self.efectos
                 if all(e.get(k) == v for k, v in where.items())]
-        return Observation(data=data, observed_at=_dt.now(timezone.utc),
+        return Observation(data=data, observed_at=_dt.now(UTC),
                            source="alm", consistency=self.lectura)
 
 
@@ -678,7 +687,7 @@ def test_el_conteo_previo_queda_en_el_registro_de_la_invocacion():
             inter.call(ctx, "alm.do", {"k": "x"})
         except IndeterminateOutcome:
             pass
-        inv = [e for e in t.events() if e.type == EventType.TOOL_INVOKED][0]
+        inv = next(e for e in t.events() if e.type == EventType.TOOL_INVOKED)
         assert inv.payload["probe_before"]["count"] == 0
         assert inv.payload["probe_before"]["consistency"] == "strong"
         assert t.audit().ok
@@ -730,6 +739,7 @@ def test_la_recuperacion_no_reintenta_si_la_lectura_muestra_que_el_efecto_ocurri
 
 def test_sin_lectura_concluyente_no_se_comprueba_que_el_efecto_no_ocurrio():
     import pytest
+
     from vexinter.core.recovery import last_invocation
     a = _AlmacenReintentable("corte_antes", lectura="eventual")
     with _tarea_alm(a, COND_ALM_X) as t:
@@ -755,6 +765,7 @@ def test_el_valor_por_defecto_de_la_aprobacion_es_auto():
 
 def test_con_aprobacion_humana_el_reintento_del_agente_se_bloquea():
     import pytest
+
     from vexinter.core.tools import ApprovalRequired
     a = _AlmacenAprobacion("corte_antes")
     with _tarea_sinidem(a) as t:
@@ -926,6 +937,7 @@ def test_un_sondeo_defectuoso_permite_duplicar_con_aprobacion_auto():
 
 def test_la_aprobacion_humana_protege_aun_con_un_sondeo_defectuoso():
     import pytest
+
     from vexinter.core.tools import ApprovalRequired
     a = _AlmacenSondeoMaloConAprobacion("pierde_respuesta")
     with _tarea_sinidem(a) as t:

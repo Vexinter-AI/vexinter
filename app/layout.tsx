@@ -3,7 +3,7 @@ import type { Metadata, Viewport } from 'next'
 import { Inter, Sora } from 'next/font/google'
 import './globals.css'
 
-const sora = Sora({ subsets: ['latin'], variable: '--font-sora', weight: ['300', '400', '600', '700'] })
+const sora = Sora({ subsets: ['latin'], variable: '--font-sora' })
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 
 export const metadata: Metadata = {

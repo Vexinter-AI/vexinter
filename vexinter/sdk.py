@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Self
+
 from .core.conditions import (
     EvalContext,
     snapshot_key,
@@ -57,7 +59,7 @@ class Task:
         self._run: TaskRun | None = None
         self._last_verdict = None
 
-    def __enter__(self) -> Task:
+    def __enter__(self) -> Self:
         validate_condition(self.condition)
         run = TaskRun(task_id=new_id("task"), execution_id=new_id("exec"),
                       agent_id=self.agent, objective=self.objective,

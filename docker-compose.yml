@@ -1,47 +1,35 @@
+version: '3.8'
+
 services:
   db:
     image: postgres:16-alpine
-    restart: unless-stopped
     environment:
       POSTGRES_USER: vexinter
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?definí POSTGRES_PASSWORD en el archivo .env}
-      POSTGRES_DB: vexinter
+      POSTGRES_PASSWORD: vexinter_password
+      POSTGRES_DB: vexinter_db
+    ports:
+      - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U vexinter"]
-      interval: 2s
-      timeout: 2s
-      retries: 15
+      test: ["CMD-SHELL", "pg_isready -U vexinter -d vexinter_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
-  server:
+  vexinter:
     build: .
-    restart: unless-stopped
+    environment:
+      - VEXINTER_PG_DSN=postgresql://vexinter:vexinter_password@db:5432/vexinter_db
+      - VEXINTER_AUTO_MIGRATE=1
+      - VEXINTER_ADMIN_TOKEN=secuestro-admin-token-seguro
+      - VEXINTER_DEV_MODE=0
+    ports:
+      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
-    environment:
-      VEXINTER_PG_DSN: postgresql://vexinter:${POSTGRES_PASSWORD}@db:5432/vexinter
-      VEXINTER_AUTO_MIGRATE: "1"
-      VEXINTER_ADAPTERS: "examples.server_adapters:adapters"
-      VEXINTER_ADMIN_TOKEN: ${VEXINTER_ADMIN_TOKEN:?definí VEXINTER_ADMIN_TOKEN en el archivo .env}
-      VEXINTER_OPERATOR_TOKENS: ${VEXINTER_OPERATOR_TOKENS:-}
-      VEXINTER_COOKIE_SECURE: ${VEXINTER_COOKIE_SECURE:-0}
-      VEXINTER_DEBUG: ${VEXINTER_DEBUG:-0}
-      VEXINTER_KEYRING_DIR: ${VEXINTER_KEYRING_DIR:-}
-    volumes:
-      # Claves del cifrado por ejecución: volumen APARTE de la base y fuera de
-      # sus respaldos. Se activa poniendo VEXINTER_KEYRING_DIR=/keyring en .env
-      - keyring:/keyring
-    ports:
-      - "127.0.0.1:8000:8000"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json')"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 15s
+    restart: unless-stopped
 
 volumes:
   pgdata:
-  keyring:

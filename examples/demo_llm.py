@@ -73,7 +73,7 @@ class AgentReport:
 
 class OpenAIToolAgent:
     def __init__(self, model=None, max_turns=8):
-        from openai import OpenAI          # import diferido (solo modo real)
+        from openai import OpenAI  # import diferido (solo modo real)
         self._client = OpenAI()            # lee OPENAI_API_KEY del entorno
         self._model = model or os.environ.get("VEXINTER_LLM_MODEL",
                                               "gpt-4o-mini")

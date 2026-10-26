@@ -1,19 +1,24 @@
 import hashlib
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from examples.demo_identidad import COND, DATOS
+from services.app import make_app
 from vexinter import Vexinter
 from vexinter.core.crypto import canonical_json
 from vexinter.core.statemachine import ExecutionState
 from vexinter.core.store import InMemoryEventStore
+from vexinter.core.tools import (
+    IndeterminateOutcome,
+    Observation,
+    OperationClass,
+    OperationResult,
+    ToolSpec,
+)
 from vexinter.demo import BillingSystem, CrmSystem
 from vexinter.identity import AgentKeyMaterial
-from services.app import make_app
-from datetime import datetime, timezone
-from vexinter.core.tools import (IndeterminateOutcome, Observation,
-                                 OperationClass, OperationResult, ToolSpec)
 from vexinter.remote import RemoteError
 
 EMAIL = DATOS["email"]
@@ -27,8 +32,9 @@ def _app(store=None, adapters=None):
 
 
 import asyncio
-import httpx
-from httpx import BaseTransport, Request, Response, ByteStream
+
+from httpx import BaseTransport, ByteStream, Request, Response
+
 
 class SyncASGITransport(BaseTransport):
     def __init__(self, app):
@@ -107,7 +113,6 @@ def test_replay_y_cuerpo_alterado_rechazados():
     ts = _time.time()
     seq = int(ts * 1000)
     material = f"POST|/v1/tasks|{hashlib.sha256(body).hexdigest()}|{ts}|{seq}"
-    from vexinter.identity import b64e
     headers = {
             "Content-Type": "application/json",
             "X-Vex-Credential": rcb.credential_id,
@@ -232,6 +237,7 @@ def test_guard_acepta_desorden_y_rechaza_repeticion():
 def test_guard_olvida_lo_que_sale_de_la_ventana():
     """Pasada la retención el par se olvida: la marca temporal ya lo rechaza."""
     import time as _time
+
     from vexinter.core.store import InMemorySequenceGuard
     g = InMemorySequenceGuard(retention_s=0.05)
     assert g.check_and_advance("c", 1)
@@ -245,7 +251,8 @@ def test_cliente_reiniciado_con_reloj_atrasado_es_aceptado(monkeypatch):
     debajo de la última secuencia del servidor y se rechazaba como replay."""
     import time as _t
     import types
-    import vexinter.remote as remote
+
+    from vexinter import remote
     app = _app(adapters=[CrmSystem(), BillingSystem()])
     vex, _, rc = _agente(app)
     with vex.task(agent="a", objective="o", condition=COND,
@@ -263,8 +270,8 @@ def test_cliente_reiniciado_con_reloj_atrasado_es_aceptado(monkeypatch):
 
 def test_plan_remoto_no_concluyente_agenda_revision():
     """Lo mismo por HTTP: /plan agenda la revisión y run-due la cierra."""
-    from examples.demo_coordinado import condicion_coordinada, plan_2pasos
     from examples.demo_coordinado import DATOS as DATOS_C
+    from examples.demo_coordinado import condicion_coordinada, plan_2pasos
     billing = BillingSystem(read_consistency="eventual")
     app = make_app(store=InMemoryEventStore(),
                    adapters=[CrmSystem(), billing], dev_mode=False,
@@ -340,7 +347,7 @@ class _FlakyRemoto:
         return OperationResult(ok=True, data={"n": self.calls})
 
     def observe(self, query):
-        return Observation(data=None, observed_at=datetime.now(timezone.utc),
+        return Observation(data=None, observed_at=datetime.now(UTC),
                            source="flaky")
 
 
@@ -528,6 +535,7 @@ def test_un_agente_rota_su_credencial_por_http():
 
 def test_tras_la_gracia_la_credencial_anterior_deja_de_autenticar(monkeypatch):
     from datetime import timedelta
+
     import vexinter.identity.service as svc_mod
     app = _app(adapters=[CrmSystem(), BillingSystem()])
     va, rca = _agente_con_claves(app, "a")
@@ -536,7 +544,7 @@ def test_tras_la_gracia_la_credencial_anterior_deja_de_autenticar(monkeypatch):
                     transport=_transport(app))
     vn = Vexinter(endpoint="http://localhost", credentials=nuevo,
                   transport=_transport(app))
-    monkeypatch.setattr(svc_mod, "now", lambda: datetime.now(timezone.utc)
+    monkeypatch.setattr(svc_mod, "now", lambda: datetime.now(UTC)
                         + timedelta(seconds=901))
     with pytest.raises(RemoteError) as exc:
         with vold.task(agent="a", objective="o", condition=COND,
@@ -576,8 +584,8 @@ def test_la_lista_de_tareas_del_administrador_muestra_el_agente():
 
 
 def test_una_revision_ya_cumplida_no_se_restaura_tras_reiniciar():
-    from examples.demo_coordinado import condicion_coordinada, plan_2pasos
     from examples.demo_coordinado import DATOS as DATOS_C
+    from examples.demo_coordinado import condicion_coordinada, plan_2pasos
     store = InMemoryEventStore()
     billing = BillingSystem(read_consistency="eventual")
     adapters = [CrmSystem(), billing]
@@ -613,7 +621,7 @@ def test_solo_se_restaura_una_revision_por_ejecucion():
             type=EventType.FOLLOWUP_SCHEDULED, task_id=task_id,
             execution_id=exec_id,
             payload={"reason": "x",
-                     "due_at": datetime.now(timezone.utc).isoformat()}),
+                     "due_at": datetime.now(UTC).isoformat()}),
             stream=f"task:{task_id}")
     app2 = _app(store=store, adapters=adapters)
     assert len(app2.state.runtime.scheduler._pending) == 1
@@ -638,6 +646,7 @@ def _tarea_terminada(vex, email=EMAIL):
 
 def test_el_administrador_puede_borrar_una_ejecucion_terminada():
     import json
+
     from vexinter.core.store import EventQuery
     ps, app = _app_privada()
     vex, _, _ = _agente(app)
@@ -657,7 +666,7 @@ def test_el_administrador_puede_borrar_una_ejecucion_terminada():
 
 
 def test_no_se_borra_una_ejecucion_en_curso():
-    ps, app = _app_privada()
+    _ps, app = _app_privada()
     vex, _, _ = _agente(app)
     adm = Vexinter(endpoint="http://localhost", admin_token="tok",
                    transport=_transport(app))
@@ -671,7 +680,7 @@ def test_no_se_borra_una_ejecucion_en_curso():
 
 
 def test_un_agente_no_puede_pedir_el_borrado():
-    ps, app = _app_privada()
+    _ps, app = _app_privada()
     vex, _, _ = _agente(app)
     with pytest.raises(RemoteError) as exc:
         vex.remote._http.request("POST", "/v1/privacy/erase",
@@ -685,7 +694,7 @@ def test_una_ejecucion_borrada_no_se_restaura_tras_reiniciar():
     adm = Vexinter(endpoint="http://localhost", admin_token="tok",
                    transport=_transport(app))
     t1, e1 = _tarea_terminada(vex)
-    t2, e2 = _tarea_terminada(vex, "otra@ejemplo.com")
+    t2, _e2 = _tarea_terminada(vex, "otra@ejemplo.com")
     adm.remote._http.request("POST", "/v1/privacy/erase",
                              {"execution_ids": [e1]}, admin=True)
     _, app2 = _app_privada(store=ps)                    # "reinicio"
@@ -700,6 +709,7 @@ def test_una_ejecucion_borrada_no_se_restaura_tras_reiniciar():
 def test_borrado_y_reinicio_del_servicio_contra_postgres():
     import os
     import uuid
+
     from vexinter.privacy import InMemoryKeyRing, PrivacyStore
     from vexinter.store_pg import PostgresEventStore, init_schema
     dsn = os.environ.get("VEXINTER_TEST_PG_DSN")
@@ -810,7 +820,7 @@ def test_el_borrado_de_privacidad_registra_quien_lo_pidio():
                    dev_mode=False, admin_token="tok",
                    operators={"ana": "token-ana-12345"})
     vex, _, _ = _agente(app)
-    tid, eid = _tarea_terminada(vex)
+    _tid, eid = _tarea_terminada(vex)
     ana = Vexinter(endpoint="http://localhost",
                    admin_token="token-ana-12345", transport=_transport(app))
     ana.remote._http.request(

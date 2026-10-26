@@ -192,12 +192,12 @@ def svg_graph(graph: dict) -> str:
     height = Y0 * 2 + (max(by_rank) + 1) * ROW_H - (ROW_H - H)
 
     parts = [
-        f"<svg class='graph' viewBox='0 0 {width} {height}' "
-        f"width='100%' role='img' aria-label='grafo de ejecución'>",
-        "<defs><marker id='arr' viewBox='0 0 10 10' refX='9' refY='5' "
+        (f"<svg class='graph' viewBox='0 0 {width} {height}' "
+        f"width='100%' role='img' aria-label='grafo de ejecución'>"),
+        ("<defs><marker id='arr' viewBox='0 0 10 10' refX='9' refY='5' "
         "markerWidth='7' markerHeight='7' orient='auto-start-reverse'>"
-        "<path d='M0,0 L10,5 L0,10 z' fill='#64748b'/></marker></defs>",
-        "<style>"
+        "<path d='M0,0 L10,5 L0,10 z' fill='#64748b'/></marker></defs>"),
+        ("<style>"
         ".n-life rect{fill:#334155}.n-tool rect{fill:#0f766e}"
         ".n-verify rect{fill:#15803d}.n-recovery rect{fill:#b45309}"
         ".n-msg rect{fill:#6d28d9}.n-ident rect{fill:#475569}"
@@ -207,7 +207,7 @@ def svg_graph(graph: dict) -> str:
         ".e-caused{stroke:#64748b}.e-dep{stroke:#0ea5e9;stroke-dasharray:3 3}"
         ".e-ver{stroke:#22c55e}.e-comp{stroke:#ef4444;stroke-dasharray:6 4}"
         "path.edge{fill:none;stroke-width:1.6}"
-        "</style>",
+        "</style>"),
     ]
     for e in fwd:
         if e["source"] not in pos or e["target"] not in pos:

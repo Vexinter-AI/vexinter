@@ -1,13 +1,19 @@
+import json
+
 import httpx
 import pytest
-import json
 
 from vexinter import Vexinter
 from vexinter.core.events import EventType
 from vexinter.core.tools import OperationClass, OperationRequest
-from vexinter.invoiceninja import (IndeterminateOutcome, InvoiceNinjaBilling,
-                                   InvoiceNinjaClient, InvoiceNinjaCrm,
-                                   _customer, _invoice)
+from vexinter.invoiceninja import (
+    IndeterminateOutcome,
+    InvoiceNinjaBilling,
+    InvoiceNinjaClient,
+    InvoiceNinjaCrm,
+    _customer,
+    _invoice,
+)
 
 
 def _client(handler):
@@ -185,6 +191,7 @@ def test_reintento_tras_borrador_sin_emitir_se_bloquea_por_el_sondeo():
     """La factura se creó como borrador pero no pudo emitirse (ok=False): un
     reintento duplicaría el borrador."""
     import pytest
+
     from vexinter.core.tools import EffectAlreadyApplied
     creadas = []
 

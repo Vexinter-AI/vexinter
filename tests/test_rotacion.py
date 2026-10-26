@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -6,15 +6,21 @@ from cryptography.exceptions import InvalidTag
 import vexinter.identity.service as svc_mod
 from vexinter.core.events import EventDraft, EventType
 from vexinter.core.store import InMemoryEventStore
-from vexinter.identity import (AgentKeyMaterial, IdentityError,
-                               IdentityService, MessageService, Rejection,
-                               RejectionReason, build_envelope_for)
+from vexinter.identity import (
+    AgentKeyMaterial,
+    IdentityError,
+    IdentityService,
+    MessageService,
+    Rejection,
+    RejectionReason,
+    build_envelope_for,
+)
 from vexinter.identity.messaging import verify_envelope
 
 
 class _Reloj:
     def __init__(self):
-        self.t = datetime.now(timezone.utc)
+        self.t = datetime.now(UTC)
 
     def __call__(self):
         return self.t
@@ -66,7 +72,7 @@ def test_la_credencial_anterior_vale_durante_la_gracia_y_luego_no(reloj):
 
 def test_la_rotacion_exige_claves_nuevas_y_validas(reloj):
     svc = IdentityService(InMemoryEventStore())
-    inst, k1, c1 = _alta(svc, "a")
+    inst, _k1, c1 = _alta(svc, "a")
     with pytest.raises(IdentityError):
         svc.rotate_credential(c1.credential_id, c1.signing_pub,
                               c1.encryption_pub)          # las mismas claves
@@ -166,7 +172,7 @@ def test_el_receptor_no_acepta_una_firma_posterior_al_fin_de_la_gracia():
         from_instance=cb.instance_id, credential_id=cb.credential_id,
         to_agent="a", plaintext="x", sequence=1)
     verify_envelope(env, cb)                              # vigente: pasa
-    cb.grace_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+    cb.grace_until = datetime.now(UTC) - timedelta(seconds=1)
     with pytest.raises(Rejection) as exc:
         verify_envelope(env, cb)
     assert exc.value.reason == RejectionReason.STALE_TS

@@ -2,16 +2,21 @@ import json
 
 import pytest
 
+from examples.demo_identidad import COND, DATOS
 from vexinter import Vexinter
 from vexinter.core.events import EventType
 from vexinter.core.store import EventQuery
 from vexinter.core.tools import AuthorizationError
 from vexinter.demo import BillingSystem, CrmSystem
-from vexinter.identity import (AgentKeyMaterial, IdentityService, Principal,
-                               Rejection, RejectionReason, b64d, b64e,
-                               build_envelope)
-
-from examples.demo_identidad import COND, DATOS
+from vexinter.identity import (
+    AgentKeyMaterial,
+    Principal,
+    Rejection,
+    RejectionReason,
+    b64d,
+    b64e,
+    build_envelope,
+)
 
 
 def _setup():
@@ -40,7 +45,7 @@ def _envio_valido(ids, msgs, kA, cA, to="agente_b", pt=None, seq=None):
 
 def test_replay_del_mismo_sobre_rechazado():
     """§9.4: protección frente a ataques de repetición."""
-    vex, ids, msgs, spawn = _setup()
+    _vex, ids, msgs, spawn = _setup()
     kA, _, cA = spawn("agente_a"); spawn("agente_b")
     env = _envio_valido(ids, msgs, kA, cA)
     msgs.send(env)
@@ -50,7 +55,7 @@ def test_replay_del_mismo_sobre_rechazado():
 
 
 def test_manipulacion_y_falsa_firma_detectadas():
-    vex, ids, msgs, spawn = _setup()
+    _vex, ids, msgs, spawn = _setup()
     kA, _, cA = spawn("agente_a"); spawn("agente_b")
     env = _envio_valido(ids, msgs, kA, cA)
     msgs.send(env)
@@ -66,7 +71,7 @@ def test_manipulacion_y_falsa_firma_detectadas():
 
 
 def test_revocacion_en_vuelo_rechaza_el_mensaje():
-    vex, ids, msgs, spawn = _setup()
+    _vex, ids, msgs, spawn = _setup()
     kA, _, cA = spawn("agente_a"); spawn("agente_b")
     env = _envio_valido(ids, msgs, kA, cA, seq=1)
     ids.revoke_credential(cA.credential_id, "compromiso")
@@ -78,11 +83,11 @@ def test_revocacion_en_vuelo_rechaza_el_mensaje():
 def test_el_contenido_no_aparece_en_el_registro_pero_el_hash_si():
     """§9.5: metadatos y referencias criptográficas; contenido, solo E2E."""
     vex, ids, msgs, spawn = _setup()
-    kA, iA, cA = spawn("agente_a"); kB, iB, cB = spawn("agente_b")
+    kA, iA, cA = spawn("agente_a"); kB, _iB, _cB = spawn("agente_b")
     with vex.task(agent="agente_a",
                   principal=Principal(agent_id="agente_a", instance_id=iA.instance_id, credential_id=cA.credential_id),
                   objective="o", condition=COND,
-                  input={"email": DATOS["email"]}) as t:
+                  input={"email": DATOS["email"]}):
         env = _envio_valido(ids, msgs, kA, cA)
         msgs.send(env)
         msgs.receive(kB, env)
@@ -93,7 +98,7 @@ def test_el_contenido_no_aparece_en_el_registro_pero_el_hash_si():
 
 
 def test_descifrado_e2e_y_body_hash_verificados_por_el_destinatario():
-    vex, ids, msgs, spawn = _setup()
+    _vex, ids, msgs, spawn = _setup()
     kA, _, cA = spawn("agente_a"); kB, _, _ = spawn("agente_b")
     env = _envio_valido(ids, msgs, kA, cA)
     msgs.send(env)
@@ -106,8 +111,8 @@ def test_fail_closed_sin_credencial_y_politicas_minimas():
     solo lo que la política del agente permite."""
     vex, ids, msgs, spawn = _setup()
     kA, iA, cA = spawn("agente_a")
-    kB, iB, cB = spawn("agente_b")
-    kC, iC, cC = spawn("agente_c")
+    _kB, iB, cB = spawn("agente_b")
+    _kC, _iC, _cC = spawn("agente_c")
     with vex.task(agent="agente_a",
                   principal=Principal(agent_id="agente_a", instance_id=iA.instance_id, credential_id=cA.credential_id),
                   objective="o", condition=COND,
@@ -127,8 +132,8 @@ def test_fail_closed_sin_credencial_y_politicas_minimas():
 def test_instancia_revocada_agente_logico_sobrevive():
     """§9.1: revocar una instancia sin tratar todas las identidades
     como equivalentes."""
-    vex, ids, msgs, spawn = _setup()
-    kA, iA, cA = spawn("agente_a")
+    vex, ids, _msgs, spawn = _setup()
+    _kA, iA, cA = spawn("agente_a")
     _, iB, cB = spawn("agente_b")
     with vex.task(agent="agente_a",
                   principal=Principal(agent_id="agente_a", instance_id=iA.instance_id, credential_id=cA.credential_id),

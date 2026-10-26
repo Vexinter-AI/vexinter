@@ -86,8 +86,8 @@ def test_conocimiento_forjado_en_el_registro_no_se_restaura_como_confirmado():
                      "tags": {}}), stream="memory")
     m2 = MemoryService(store)
     m2.restore_from_log()                      # un evento mal formado no rompe
-    rec = [r for r in m2.retrieve()
-           if not isinstance(r, dict) and r.id == "kn_forjado"][0]
+    rec = next(r for r in m2.retrieve()
+           if not isinstance(r, dict) and r.id == "kn_forjado")
     assert rec.status == KnowledgeStatus.PROPOSED
 
 

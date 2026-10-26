@@ -11,15 +11,17 @@ from vexinter.demo import BillingAdapter, CrmAdapter
 from vexinter.privacy import InMemoryKeyRing, PrivacyStore
 from vexinter.sdk import Task
 
-DSN = os.environ.get("VEXINTER_TEST_PG_DSN")
-pytestmark = pytest.mark.skipif(
-    not DSN, reason="requiere VEXINTER_TEST_PG_DSN")
-
 
 def _almacen():
+    dsn = os.environ.get("VEXINTER_TEST_PG_DSN")
+    if not dsn:
+        pytest.skip("requiere VEXINTER_TEST_PG_DSN (testcontainers)")
     from vexinter.store_pg import PostgresEventStore, init_schema
-    inner = PostgresEventStore(DSN)
+    inner = PostgresEventStore(dsn)
     init_schema(inner)
+    with inner._pool.connection() as conn:
+        conn.execute("TRUNCATE vex_event, vex_stream_head, "
+                     "vex_checkpoint, vex_api_seq, vex_api_nonce")
     ring = InMemoryKeyRing()
     return inner, ring, PrivacyStore(inner, ring)
 
@@ -35,8 +37,6 @@ def _alta(ps, email, objetivo):
 
 
 def _apariciones(inner, execution_id, texto):
-    """Filas de la ejecución cuyo payload, tal como está en la base, contiene
-    el texto."""
     with inner._pool.connection() as conn:
         return conn.execute(
             "SELECT count(*) FROM vex_event WHERE execution_id = %s "
@@ -50,30 +50,30 @@ def _leido(almacen, eid):
 
 
 def test_el_contenido_personal_no_queda_en_claro_en_la_base():
-    inner, ring, ps = _almacen()
+    inner, _ring, ps = _almacen()
     try:
         email = f"priv-{uuid.uuid4().hex}@ejemplo.com"
         objetivo = f"Alta privada {uuid.uuid4().hex}"
         tid, eid = _alta(ps, email, objetivo)
         assert _apariciones(inner, eid, email) == 0
         assert _apariciones(inner, eid, objetivo) == 0
-        assert email in _leido(ps, eid)            # la lectura normal descifra
+        assert email in _leido(ps, eid)
         assert ps.verify_chain(f"task:{tid}").ok
     finally:
         inner.close()
 
 
 def test_borrar_en_postgres_destruye_el_contenido_y_conserva_la_cadena():
-    inner, ring, ps = _almacen()
+    inner, _ring, ps = _almacen()
     try:
         email = f"priv-{uuid.uuid4().hex}@ejemplo.com"
         tid, eid = _alta(ps, email, "Alta privada")
         antes = len(inner.query(EventQuery(execution_id=eid, limit=100_000)))
         assert ps.erase(eid, reason="pedido del titular") is True
         evs = ps.query(EventQuery(execution_id=eid, limit=100_000))
-        assert len(evs) == antes               # el registro conserva los hechos
+        assert len(evs) == antes
         assert email not in str([e.payload for e in evs])
-        creado = [e for e in evs if e.type == EventType.TASK_CREATED][0]
+        creado = next(e for e in evs if e.type == EventType.TASK_CREATED)
         assert "input" in creado.payload["_redactado"]
         assert ps.verify_chain(f"task:{tid}").ok
         assert ps.verify_chain("privacy").ok
@@ -89,7 +89,7 @@ def test_otra_instancia_solo_lee_si_comparte_el_llavero():
     inner, ring, ps = _almacen()
     try:
         email = f"priv-{uuid.uuid4().hex}@ejemplo.com"
-        tid, eid = _alta(ps, email, "Alta privada")
+        _tid, eid = _alta(ps, email, "Alta privada")
         otro = PrivacyStore(inner, ring)
         assert email in _leido(otro, eid)
         sin_llave = PrivacyStore(inner, InMemoryKeyRing())

@@ -25,7 +25,8 @@ import time
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel, Field
 
 from vexinter.core.conditions import (
@@ -750,6 +751,57 @@ def make_app(*, store=None, adapters=None, dev_mode=None, admin_token=None,
     @app.get("/v1/metrics", dependencies=[Depends(require_admin)])
     def metrics():
         return compute_metrics(rt.store)
+
+    @app.get("/metrics")
+    def prometheus_metrics():
+        """Endpoint Prometheus para scraping (§13.5)."""
+        from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+        m = compute_metrics(rt.store)
+        # Generar métricas Prometheus en formato texto
+        lines = [
+            "# HELP vexinter_ejecuciones_total Total de ejecuciones registradas",
+            "# TYPE vexinter_ejecuciones_total counter",
+            f"vexinter_ejecuciones_total {m.get('ejecuciones', 0)}",
+            "# HELP vexinter_falsos_exitos_total Falsos éxitos detectados",
+            "# TYPE vexinter_falsos_exitos_total counter",
+            f"vexinter_falsos_exitos_total {m.get('falsos_exitos_detectados', 0)}",
+            "# HELP vexinter_discrepancias_total Discrepancias detectadas",
+            "# TYPE vexinter_discrepancias_total counter",
+            f"vexinter_discrepancias_total {m.get('discrepancias', 0)}",
+            "# HELP vexinter_reintentos_compensaciones_total Reintentos y compensaciones",
+            "# TYPE vexinter_reintentos_compensaciones_total counter",
+            f"vexinter_reintentos_compensaciones_total {m.get('reintentos_o_compensaciones', 0)}",
+            "# HELP vexinter_decisiones_humanas_solicitadas_total Decisiones humanas solicitadas",
+            "# TYPE vexinter_decisiones_humanas_solicitadas_total counter",
+            f"vexinter_decisiones_humanas_solicitadas_total {m.get('decisiones_humanas_solicitadas', 0)}",
+            "# HELP vexinter_decisiones_humanas_ejecutadas_total Decisiones humanas ejecutadas",
+            "# TYPE vexinter_decisiones_humanas_ejecutadas_total counter",
+            f"vexinter_decisiones_humanas_ejecutadas_total {m.get('decisiones_humanas_ejecutadas', 0)}",
+            "# HELP vexinter_operaciones_rechazadas_total Operaciones rechazadas",
+            "# TYPE vexinter_operaciones_rechazadas_total counter",
+            f"vexinter_operaciones_rechazadas_total {m.get('operaciones_rechazadas', 0)}",
+            "# HELP vexinter_errores_autenticacion_total Errores de autenticación",
+            "# TYPE vexinter_errores_autenticacion_total counter",
+            f"vexinter_errores_autenticacion_total {m.get('errores_de_autenticacion', 0)}",
+            "# HELP vexinter_fallos_integridad_total Fallos de integridad",
+            "# TYPE vexinter_fallos_integridad_total counter",
+            f"vexinter_fallos_integridad_total {m.get('fallos_de_integridad', 0)}",
+        ]
+        # Estados finales
+        for estado, count in m.get('estados_finales', {}).items():
+            lines.append(f"vexinter_estados_finales{{estado=\"{estado}\"}} {count}")
+        # Rechazos por motivo
+        for motivo, count in m.get('rechazos_de_mensaje_por_motivo', {}).items():
+            lines.append(f"vexinter_rechazos_mensaje{{motivo=\"{motivo}\"}} {count}")
+        for motivo, count in m.get('invocaciones_rechazadas_por_motivo', {}).items():
+            lines.append(f"vexinter_rechazos_invocacion{{motivo=\"{motivo}\"}} {count}")
+        
+        return Response(content="\n".join(lines) + "\n", media_type="text/plain")
+
+    @app.get("/openapi.json", include_in_schema=False)
+    def openapi_spec():
+        """Especificación OpenAPI 3.1 del servicio."""
+        return app.openapi()
 
     @app.get("/v1/chains/verify", dependencies=[Depends(require_admin)])
     def chains(stream: str | None = None):

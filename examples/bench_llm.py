@@ -31,13 +31,20 @@ import sys
 from datetime import timedelta
 
 import examples.demo_llm as dl
-from examples.bench_fallos import FALLAS as _FALLAS_BASE, oraculo
+from examples.bench_fallos import FALLAS as _FALLAS_BASE
+from examples.bench_fallos import oraculo
 from examples.demo_coordinado import condicion_coordinada
 from vexinter import Vexinter
 from vexinter.core.events import now
-from vexinter.core.tools import (IndeterminateOutcome, OperationClass,
-                                 OperationRequest, OperationResult, ToolSpec)
+from vexinter.core.tools import (
+    IndeterminateOutcome,
+    OperationClass,
+    OperationRequest,
+    OperationResult,
+    ToolSpec,
+)
 from vexinter.demo import BillingSystem, CrmSystem
+
 
 class _PierdeRespuestaSinIdem(BillingSystem):
     """Sin idempotencia: el efecto ocurre y la respuesta se pierde (una vez)."""

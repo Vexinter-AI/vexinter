@@ -7,14 +7,16 @@ import pytest
 from examples.demo_coordinado import condicion_coordinada
 from vexinter import Vexinter
 from vexinter.core.statemachine import ExecutionState
-from vexinter.invoiceninja import (InvoiceNinjaBilling, InvoiceNinjaClient,
-                                   InvoiceNinjaCrm)
+from vexinter.invoiceninja import (
+    InvoiceNinjaBilling,
+    InvoiceNinjaClient,
+    InvoiceNinjaCrm,
+)
 
 URL = os.environ.get("INVOICENINJA_URL", "").rstrip("/")
 TOKEN = os.environ.get("INVOICENINJA_API_TOKEN", "")
 pytestmark = pytest.mark.skipif(
-    not (URL.startswith("http://localhost")
-         or URL.startswith("http://127.0.0.1")) or not TOKEN,
+    not (URL.startswith(("http://localhost", "http://127.0.0.1"))) or not TOKEN,
     reason="requiere una instancia local de Invoice Ninja "
            "(INVOICENINJA_URL / INVOICENINJA_API_TOKEN)")
 

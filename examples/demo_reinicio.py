@@ -10,6 +10,7 @@ from vexinter import Vexinter
 
 ENDPOINT = "http://localhost:8000"
 import os
+
 ADMIN = os.environ.get("VEXINTER_ADMIN_TOKEN", "demo-admin-token")
 
 
@@ -33,4 +34,4 @@ def main(task_id: str):
 
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else
-        exit("uso: demo_reinicio.py <task_id>"))
+        sys.exit("uso: demo_reinicio.py <task_id>"))

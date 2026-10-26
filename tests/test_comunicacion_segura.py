@@ -4,9 +4,14 @@ from fastapi.testclient import TestClient
 from services.app import make_app
 from vexinter.core.store import InMemoryEventStore
 from vexinter.demo import CrmSystem
-from vexinter.identity import (AgentKeyMaterial, IdentityService,
-                               MessageService, Rejection, RejectionReason,
-                               build_envelope_for)
+from vexinter.identity import (
+    AgentKeyMaterial,
+    IdentityService,
+    MessageService,
+    Rejection,
+    RejectionReason,
+    build_envelope_for,
+)
 
 
 def _consola():

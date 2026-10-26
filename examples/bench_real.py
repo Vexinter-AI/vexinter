@@ -22,21 +22,32 @@ import uuid
 import httpx
 
 import examples.demo_llm as dl
-from examples.bench_llm import (BRAZOS, COLS, _TRAZA, _Agente, _ConLectura,
-                                _Directa, _cerrar, _resumen, imprimir_tabla)
+from examples.bench_llm import (
+    _TRAZA,
+    BRAZOS,
+    COLS,
+    _Agente,
+    _cerrar,
+    _ConLectura,
+    _Directa,
+    _resumen,
+    imprimir_tabla,
+)
 from examples.demo_coordinado import condicion_coordinada
 from vexinter import Vexinter
 from vexinter.core.events import now
-from vexinter.core.tools import (IndeterminateOutcome, Observation,
-                                 OperationResult)
-from vexinter.invoiceninja import (InvoiceNinjaBilling, InvoiceNinjaClient,
-                                   InvoiceNinjaCrm)
+from vexinter.core.tools import IndeterminateOutcome, Observation, OperationResult
+from vexinter.invoiceninja import (
+    InvoiceNinjaBilling,
+    InvoiceNinjaClient,
+    InvoiceNinjaCrm,
+)
 
 URL = os.environ.get("INVOICENINJA_URL", "").rstrip("/")
 TOKEN = os.environ.get("INVOICENINJA_API_TOKEN", "")
 if not URL or not TOKEN:
     sys.exit("Faltan INVOICENINJA_URL e INVOICENINJA_API_TOKEN en el entorno.")
-if not (URL.startswith("http://localhost") or URL.startswith("http://127.0.0.1")):
+if not (URL.startswith(("http://localhost", "http://127.0.0.1"))):
     sys.exit("Este banco solo corre contra una instancia local de laboratorio.")
 
 CLASES = ("control", "falso_exito", "efecto_filtrado", "respuesta_perdida",

@@ -6,12 +6,11 @@ compensación, y pendiente de decisión humana."""
 import os
 import sys
 
+from examples.demo_coordinado import condicion_coordinada
 from vexinter import Vexinter
 from vexinter.core.coordinator import CompensatingSpec, Plan, Step
 from vexinter.identity import AgentKeyMaterial
 from vexinter.remote import RemoteError
-
-from examples.demo_coordinado import condicion_coordinada
 
 ENDPOINT = os.environ.get("VEXINTER_ENDPOINT", "http://localhost:8000")
 ADMIN = os.environ.get("VEXINTER_ADMIN_TOKEN", "demo-admin-token")

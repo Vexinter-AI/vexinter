@@ -5,8 +5,13 @@ import json
 from vexinter import Vexinter
 from vexinter.core.tools import AuthorizationError
 from vexinter.demo import BillingSystem, CrmSystem
-from vexinter.identity import (AgentKeyMaterial, IdentityService, Principal,
-                               Rejection, build_envelope)
+from vexinter.identity import (
+    AgentKeyMaterial,
+    IdentityService,
+    Principal,
+    Rejection,
+    build_envelope,
+)
 
 DATOS = {"name": "Ana", "email": "ana@ejemplo.com"}
 
@@ -63,7 +68,7 @@ def escenario_7():
     msgs = vex.messaging
     kA, iA, cA = _spawn(ids, "agente_a")
     kB, iB, cB = _spawn(ids, "agente_b")
-    kC, iC, cC = _spawn(ids, "agente_c")
+    _kC, iC, cC = _spawn(ids, "agente_c")
 
     with vex.task(agent="agente_a",
                   principal=Principal(
@@ -110,7 +115,7 @@ def escenario_8():
     print("── Escenario 8: §9.4 — replay, manipulación, firma inválida ──")
     vex, ids = _vex_autenticada()
     msgs = vex.messaging
-    kA, iA, cA = _spawn(ids, "agente_a")
+    kA, _iA, cA = _spawn(ids, "agente_a")
     _spawn(ids, "agente_b")
 
     env = build_envelope(identity_service=ids, sender_keys=kA,
@@ -148,9 +153,9 @@ def escenario_8():
 def escenario_9():
     print("── Escenario 9: §14 — instancia comprometida, agente intacto ──")
     vex, ids = _vex_autenticada()
-    kA, iA, cA = _spawn(ids, "agente_a")
-    kB, iB, cB = _spawn(ids, "agente_b")
-    kC, iC, cC = _spawn(ids, "agente_c")
+    _kA, iA, cA = _spawn(ids, "agente_a")
+    _kB, iB, cB = _spawn(ids, "agente_b")
+    _kC, iC, cC = _spawn(ids, "agente_c")
 
     with vex.task(agent="agente_a",
                   principal=Principal(
