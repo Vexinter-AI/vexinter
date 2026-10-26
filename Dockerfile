@@ -2,14 +2,14 @@
 FROM node:22-slim AS ui
 WORKDIR /ui
 COPY vexinter/app/package.json vexinter/app/package-lock.json ./
-RUN npm ci
+RUN npm install
 COPY vexinter/app/ ./
-RUN npm run build
+RUN ./node_modules/.bin/vite build
 
 # Etapa 2: el servicio
 FROM python:3.11-slim
 WORKDIR /app
-COPY pyproject.toml constraints.txt ./
+COPY pyproject.toml constraints.txt README.md ./
 COPY vexinter ./vexinter
 COPY sql ./sql
 COPY services ./services
