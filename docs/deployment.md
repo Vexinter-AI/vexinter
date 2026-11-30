@@ -1,0 +1,188 @@
+# Production architecture and responsibility
+
+Every trust boundary in a Vexinter deployment, in one place: what the
+system protects cryptographically, and what your infrastructure must
+secure. This document is deliberately agnostic to application code:
+it applies whether you embed the SDK, call the HTTP API, or operate
+the service itself.
+
+If a requirement is not in the matrix below, it is not a deployment
+responsibility. The matrix is the canonical list; the sections that
+follow are the operational detail behind each row.
+
+---
+
+## The responsibility matrix
+
+| Boundary | What Vexinter protects | What you must secure |
+| --- | --- | --- |
+| **Personal data at rest** | Per-record AES-256-GCM (`PrivacyStore`), one key per execution; erasure crypto-shreds content while the hash chain stays verifiable | Database volume encryption (LUKS, cloud volume encryption, managed-Postgres CMK), encrypted backups and `pg_dump` output, database credentials in a secret manager |
+| **Agent credentials** | Ed25519 request signing verified per call; only public halves are stored server-side; rotation API with a grace window | Private key file permissions and volume on the agent host, HSM/KMS for high-value keys, a scheduled rotation job, secrecy of `VEXINTER_ADMIN_TOKEN` |
+| **Agent-to-agent messages** | End-to-end ephemeral-static ECDH → AES-256-GCM; the relay sees metadata, never content | Long-term private keys on agent hosts (no forward secrecy against their compromise), acceptance that sender/recipient/timing metadata is visible to the relay |
+| **Audit trail** | Append-only, hash-chained event log; tamper-evident and re-verifiable after the fact | A durable Postgres volume plus backups. The chain proves integrity, not completeness: a lost or truncated log cannot prove what it never recorded |
+| **Transport and sessions** | Signed data-plane requests; session cookies `Secure` + `SameSite=Strict` by default | TLS termination (the container does not terminate TLS), a reverse proxy in front, `VEXINTER_COOKIE_SECURE=1` behind HTTPS |
+| **Plan enforcement** | Ed25519-signed license documents validated locally; 7-day offline grace; local state cannot unlock paid features | Secrecy of `VEXINTER_LICENSE_TOKEN`; the license endpoint is the only credential that matters |
+| **Erasure legality** | Crypto-shredding is implemented and its residue is documented and tested | Whether encrypted-but-intact residue satisfies an erasure request is a jurisdiction-dependent legal question. Counsel decides, not this document (see the banner in the Compliance tab) |
+| **Execution durability** | Guardrails, budgets, idempotency deduplication and the recovery engine are enforced per execution | PostgreSQL on a persistent volume (the default store resets on restart), exactly one scheduler replica, a shared sequence store for multi-node messaging |
+| **Agent runtime** | Verification of what agents *claim*, never management of what they *are* | Agent processes, containers, scaling and lifecycle. Vexinter enrolls identities; it does not run or destroy workloads |
+
+---
+
+## Data at rest and disk encryption
+
+Vexinter encrypts personal fields at the application layer
+(`PrivacyStore`, AES-256-GCM, one key per execution) and messages
+end-to-end, but the **database volume itself is not encrypted by the
+service**. If the Postgres volume, a snapshot, or a `pg_dump` backup
+leaks, an attacker gets event metadata, usage counters and license
+caches in cleartext (personal fields stay ciphertext). Treat disk
+encryption as your responsibility. Concrete options:
+
+- **Bare-metal / own Linux server:** LUKS on the volume that hosts
+  the Postgres data directory. `cryptsetup` on the data partition,
+  mount it, point `PGDATA`/`DATABASE_URL` at the unlocked mount, and
+  add the volume to your boot/unlock runbook. Full-disk encryption
+  (LUKS over LVM) is the stronger variant if the whole host is
+  dedicated to Vexinter.
+- **Cloud VM:** enable provider volume encryption (encrypted EBS /
+  Persistent Disk / managed disk) and manage the volume key through
+  the cloud KMS, AWS KMS, Azure Key Vault or GCP Cloud KMS, so key
+  material is not stored next to the data it protects. Apply the
+  same to snapshots and backups: an unencrypted `pg_dump` defeats
+  volume encryption.
+- **Managed Postgres:** most providers encrypt storage at rest by
+  default and offer customer-managed keys (CMK). Enable CMK if your
+  compliance posture requires it.
+
+Keep the secrets that *do* unlock application-level ciphertext out of
+the database itself: `VEXINTER_LICENSE_TOKEN`, database credentials,
+and any master keys belong in your secret manager or KMS, not in
+tables the service can read.
+
+## Keys, credentials and rotation
+
+If a long-term private key is compromised, every message ever
+encrypted to the matching public key becomes decryptable. Rotation
+limits the exposure window but cannot undo past disclosures. The
+rotation is **agent-initiated** (private keys never leave the agent
+host), and the previous credential stays valid for a grace period so
+in-flight work is not interrupted:
+
+1. **Detect.** Audit log `credential.*` events and unexpected
+   `401/403` signature failures on the data plane.
+2. **Rotate.** The agent calls `POST /v1/identity/credentials/rotate`
+   (SDK: `RemoteRuntime.rotate_credentials()` /
+   `runtime.rotateCredentials()`), which derives successor keys
+   locally, registers the new public halves and returns a new
+   `credential_id`. Persist the new private material immediately.
+   The old credential stops working at the end of the grace period.
+3. **Revoke if needed.** If the key may already be abused, skip the
+   grace period: admin `DELETE /v1/identity/credentials/{id}` kills
+   the credential immediately, then issue a fresh one via
+   `POST /v1/identity/credentials`.
+4. **Audit.** Rotation is a data-plane operation (the agent signs
+   with its current credential); revocation is admin-plane
+   (`require_admin`). Both are recorded as
+   `identity.credential_issued` / `identity.credential_revoked`
+   events in the hash-chained event store. Verify the chain if the
+   incident is disputed.
+
+Automate step 2 with a scheduled job on the agent host. For example, weekly rotation via cron:
+
+```python
+#!/usr/bin/env python3
+# /opt/vexinter/rotate_keys.py, weekly credential rotation.
+# cron:  17 4 * * 1 /opt/vexinter/venv/bin/python /opt/vexinter/rotate_keys.py
+import json, os
+from vexinter.identity import AgentKeyMaterial
+from vexinter.remote import RemoteCredentials, RemoteRuntime
+
+KEYS = os.path.expanduser("~/.vexinter/bot-1.keys.json")
+k = json.load(open(KEYS))
+keys = AgentKeyMaterial.from_private_b64(
+    k["signing_priv"], k["encryption_priv"],
+    previous=k.get("previous_keys"))
+creds = RemoteCredentials(
+    agent_id=k["agent_id"], instance_id=k["instance_id"],
+    credential_id=k["credential_id"], keys=keys)
+
+with RemoteRuntime(os.environ["VEXINTER_ENDPOINT"],
+                   credentials=creds) as rt:
+    new = rt.rotate_credentials()          # old cred valid ~15 min grace
+
+# Persist the successor material atomically; the old file is the
+# rollback path until the grace period ends.
+tmp = KEYS + ".tmp"
+with open(tmp, "w") as f:
+    json.dump({
+        "agent_id": new.agent_id,
+        "instance_id": new.instance_id,
+        "credential_id": new.credential_id,
+        "signing_priv": new.keys.signing_priv_b64,
+        "encryption_priv": new.keys.encryption_priv_b64,
+        "previous_keys": new.keys.previous_keys_serialized(),
+    }, f)
+os.chmod(tmp, 0o600)
+os.replace(tmp, KEYS)
+```
+
+Run it no more often than the grace window makes useful (weekly is
+plenty) and monitor for rotation failures. A silently failing cron
+means your credentials are aging. On the admin side, periodically
+list credentials (`GET /v1/identity/credentials`) and revoke any you
+cannot account for.
+
+## Transport, sessions and TLS
+
+The container does not terminate TLS. Put a reverse proxy in front
+(Caddy/Nginx/Traefik). Session cookies default to `Secure` +
+`SameSite=Strict`; keep `VEXINTER_COOKIE_SECURE=1` behind HTTPS.
+
+For orchestrated deploys prefer Docker secrets / your secret manager
+over `env_file`; a single-host `.env` is acceptable for development.
+
+## Durability, scheduling and scale
+
+- **State durability.** The default in-memory event store resets
+  executions, memory, counters and the audit log on every restart.
+  Any deployment that must keep history must run on PostgreSQL
+  (`DATABASE_URL` / `POSTGRES_*`) on a **persistent volume**, never
+  ephemeral storage. Common ways teams accidentally reset state:
+  CI/CD pipelines that recreate the Postgres container on every
+  deploy, stateless pods with the database on `emptyDir`, and
+  restores from old backups.
+- **Recommended production topology.** Dedicated persistent volume
+  for the database, separate from application containers. On
+  Kubernetes, Postgres as a `StatefulSet` (or managed instance) with
+  a `PersistentVolumeClaim` using a `Retain` reclaim policy; never
+  mount the database on the same PVC/lifecycle as the Vexinter pods.
+- **Scheduler placement.** Follow-up scheduling is not
+  leader-elected: run `VEXINTER_SCHEDULER_INTERVAL_S` on exactly one
+  replica.
+- **Multi-node messaging.** Anti-replay sequence state is
+  per-process; multi-node deployments must route a given agent pair
+  through a single node or add a shared sequence store. The API
+  itself is safe to replicate for authentication and replay
+  protection (Postgres-backed sequence guard and rate limiting).
+- **Execution guardrails and quotas are per-process.** Budget, step,
+  deadline, loop and no-progress accounting (`ExecutionBudgetTracker`)
+  and the per-tenant daily execution quota are held in memory, not in
+  the event store. Replicating the API across N workers lets one
+  execution's tool calls spread over N independent trackers, so each
+  worker enforces only the fraction it sees — thresholds and quotas
+  are effectively multiplied by N. For strict enforcement run a single
+  API replica or route a given execution/tenant to one node; true
+  multi-worker accounting needs a store-backed budget ledger.
+- **Agent lifecycle.** Agent instances are identities, not
+  containers. Vexinter does not manage, scale or destroy the
+  processes agents run on.
+
+## Erasure and legal exposure
+
+The erasure endpoints perform cryptographic destruction exactly as
+specified, and the memory conformance suite documents the residue
+they leave. Whether that residue satisfies a given erasure request
+is a jurisdiction-dependent legal question: the decision belongs to
+your counsel, evaluated against your obligations under GDPR or
+equivalent regimes. Vexinter provides the mechanism and the honest
+documentation of what remains; it cannot provide the legal opinion.

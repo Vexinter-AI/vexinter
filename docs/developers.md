@@ -1,0 +1,971 @@
+# Developers
+
+Installation, quickstart, SDKs, HTTP API and configuration for
+integrating Vexinter or running it yourself. For the boundaries of
+what the system does and does not cover, and which side of each
+boundary is yours, see **A shared responsibility model** in the
+Overview tab.
+
+---
+
+## Requirements
+
+- **Python**: 3.11 or newer for the Python SDK and local runtime.
+- **Community edition**: `pip install vexinter` from PyPI (source
+  available, non-commercial use).
+- **Service**: PostgreSQL 16+ and Docker, `docker compose up --build`
+  brings up the API and its dependencies.
+- **TypeScript SDK**: Node.js 20+ and `npm install @vexinter-ai/sdk`
+  (MIT licensed, safe to embed in any product).
+- **Pro edition**: subscribers receive installation credentials by
+  email after purchase. See your welcome email.
+
+<div class="callout">
+<strong>Persistence warning. Read before self-hosting.</strong>
+The default in-memory store resets <em>everything</em>, executions,
+memory and the audit log, on every restart. Any deployment that
+must keep history has to run on PostgreSQL.
+Without it there is no durable state at all. See "Preserving state
+on self-hosted deployments" under Guardrails and plan limits.
+</div>
+
+---
+
+## Quickstart
+
+### Local runtime (no service)
+
+`LocalRuntime` requires `VEXINTER_ADMIN_TOKEN` to be set, or
+`VEXINTER_DEV_MODE=1` for local development only:
+
+```bash
+export VEXINTER_DEV_MODE=1   # local development only
+```
+
+```python
+from vexinter.sdk import Task
+from vexinter.core.runtime import LocalRuntime
+from vexinter.demo import CrmAdapter, BillingAdapter
+
+rt = LocalRuntime([CrmAdapter(), BillingAdapter()])
+
+with Task(rt, agent="support_bot", objective="Create customer and invoice",
+          condition={"op": "all", "args": [
+              {"op": "exists", "system": "crm",
+               "query": {"type": "customer",
+                         "where": {"email": {"$ref": "input.email"}}},
+               "as": "customer"},
+              {"op": "field_equals", "from": "customer", "path": "status",
+               "equals": "active"}]},
+          input={"email": "customer@example.com"}) as t:
+    c = t.tools.crm.create_customer(
+        {"name": "Jane Doe", "email": "customer@example.com"})
+    t.tools.billing.create_invoice({"customer_id": c.id, "amount": 150})
+    verdict = t.verify()
+    print(verdict.status)
+```
+
+### Remote service (HTTP)
+
+Linux/macOS (bash):
+
+```bash
+# 0. Clone, configure and start the service
+git clone https://github.com/Vexinter-AI/vexinter && cd vexinter
+cp .env.example .env   # set VEXINTER_ADMIN_TOKEN to a strong secret
+export VEXINTER_ADMIN_TOKEN=<the same value you put in .env>
+docker compose up --build -d   # starts PostgreSQL + API in the background
+
+# 1. Enroll an agent (admin token)
+curl -X POST http://localhost:8000/v1/identity/agents \
+     -H "X-Vex-Admin: $VEXINTER_ADMIN_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"agent_id": "bot-1", "allowed_tools": ["crm.create_customer"]}'
+
+# 2. Spawn an agent instance (admin token)
+curl -X POST http://localhost:8000/v1/identity/instances \
+     -H "X-Vex-Admin: $VEXINTER_ADMIN_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"agent_id": "bot-1"}'
+
+# 3. Issue a credential for the instance (admin token). `inst_…` is the
+#    `instance_id` field returned by step 2. First generate the agent's
+#    key material. Vexinter only ever stores the PUBLIC halves; the
+#    private halves stay on your machine and sign every request. They
+#    are written to a file with 0600 permissions (never printed, so
+#    they do not end up in your shell history):
+pip install vexinter   # Community edition, if not already installed
+python3 - <<'PY'
+import json, os
+from vexinter.identity import AgentKeyMaterial
+k = AgentKeyMaterial()
+fd = os.open("bot-1.keys.json",
+             os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({"signing_priv": k.signing_priv_b64,
+               "encryption_priv": k.encryption_priv_b64}, f)
+print("signing_pub    =", k.signing_pub_b64)
+print("encryption_pub =", k.encryption_pub_b64)
+PY
+#    (if bot-1.keys.json already exists, delete it or pick another name)
+#    paste the two *_pub values into the curl below. The response's
+#    `credential_id` is the `<agent-credential>` used in step 4:
+curl -X POST http://localhost:8000/v1/identity/credentials \
+     -H "X-Vex-Admin: $VEXINTER_ADMIN_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"instance_id": "inst_…", "signing_pub": "…", "encryption_pub": "…"}'
+
+# 4. Create a task. The data plane does not accept Bearer tokens: every
+#    request is signed with the agent's Ed25519 private key
+#    (X-Vex-Credential/Timestamp/Sequence/Signature headers), so raw
+#    curl cannot do it. Use the client, which signs every call:
+python3 - <<'PY'
+from vexinter.identity import AgentKeyMaterial
+from vexinter.remote import RemoteCredentials, RemoteRuntime, RemoteTask
+
+import json
+_k = json.load(open("bot-1.keys.json"))
+keys = AgentKeyMaterial.from_private_b64(
+    _k["signing_priv"], _k["encryption_priv"])
+creds = RemoteCredentials(
+    agent_id="bot-1",
+    instance_id="<inst_… from step 2>",
+    credential_id="<credential_id from step 3>",
+    keys=keys)
+
+with RemoteRuntime("http://localhost:8000", credentials=creds) as rt:
+    with RemoteTask(rt, agent="bot-1",
+                    objective="Create customer and invoice",
+                    condition={"op": "all", "args": [
+                        {"op": "exists", "system": "crm",
+                         "query": {"type": "customer",
+                                   "where": {"email": {"$ref": "input.email"}}},
+                         "as": "customer"},
+                        {"op": "field_equals", "from": "customer",
+                         "path": "status", "equals": "active"}]},
+                    input={"email": "customer@example.com"},
+                    idempotency_key="order-12345") as t:
+        print(t.verify().status)
+PY
+```
+
+The Python client (`vexinter.remote.RemoteTask` / `AsyncRemoteTask`,
+sync/async) ships inside the `vexinter` package under the Community
+License. It is the same package as the runtime, not a separate SDK.
+`@vexinter-ai/sdk` on npm (`AsyncRemoteRuntime`) is MIT licensed. All
+three accept `idempotency_key` and a `budget` object.
+
+### Real-world example: invoicing agent on Invoice Ninja
+
+The demo adapters above are in-memory. For a real deployment, Vexinter
+ships adapters for **Invoice Ninja** (self-hosted or cloud) in the
+**Community edition**, every write goes through the verification
+pipeline against the live instance:
+
+```python
+import os
+from vexinter import Vexinter
+from vexinter.invoiceninja import (
+    InvoiceNinjaBilling, InvoiceNinjaClient, InvoiceNinjaCrm,
+)
+
+client = InvoiceNinjaClient(
+    os.environ["INVOICENINJA_URL"], os.environ["INVOICENINJA_API_TOKEN"])
+
+vex = Vexinter(embedded=True,
+               adapters=[InvoiceNinjaCrm(client),
+                         InvoiceNinjaBilling(client)])
+
+# Onboard a customer and issue their first invoice. The condition is
+# evaluated against the REAL instance: not against what the agent
+# claims it did.
+CONDITION = {
+    "op": "all",
+    "args": [
+        {"op": "exists", "system": "crm",
+         "query": {"type": "customer",
+                   "where": {"email": {"$ref": "input.email"}}},
+         "as": "customer"},
+        {"op": "count", "system": "billing",
+         "query": {"type": "invoice",
+                   "where": {"customer_id": {"$ref": "customer.id"}}},
+         "equals": 1},
+    ],
+}
+
+with vex.task(agent="billing_bot",
+              objective="Onboard jane@acme.com and invoice her $150",
+              condition=CONDITION,
+              input={"email": "jane@acme.com"}) as t:
+    c = t.tools.crm.create_customer(
+        {"name": "Jane", "email": "jane@acme.com"})
+    t.tools.billing.create_invoice({"customer_id": c.id, "amount": 150})
+    print(t.verify().status)   # met | failed | inconclusive
+```
+
+The CRM adapter deduplicates customers by email, a retry after a
+network cut returns the existing record instead of creating a
+duplicate, and the billing adapter supports a human-approval mode
+for invoices above a threshold. Pair it with the HITL endpoints
+(`/v1/tasks/{id}/hitl/*`) for a four-eyes check before money moves.
+
+This shape is what the benchmark exercises end to end: 280 runs
+against a real self-hosted Invoice Ninja v5 with a local 4B model,
+0 false success reports in the Vexinter arms while baseline arms
+claimed success on failures 42% of the time
+([BENCHMARK.md §4.8](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#48-billing-domain-real-invoice-ninja-local-model)).
+
+---
+
+## Designing verification conditions
+
+A condition is not a test of what the agent *did*. It is a
+declaration of what must be **true in the outside world** when the
+task ends. The verifier does not ask the agent "did you succeed?"; it
+re-reads your CRM, your billing system, your database and checks the
+claims against what is actually there. Everything below follows from
+that single idea.
+
+### The five questions
+
+Before writing a condition, answer these for your task. Each maps to
+operations in the DSL. The fragments are sketches, not complete JSON:
+they show the *shape* of each check at a glance.
+
+| Question | Op | Fragment | What it catches |
+| --- | --- | --- | --- |
+| What records must **exist**? | `exists` | <pre><code>{<br>&nbsp;&nbsp;"op": "exists",<br>&nbsp;&nbsp;"query": { ... }<br>}</code></pre> | The write never landed |
+| Exactly **how many**? | `count` + `equals` | <pre><code>{<br>&nbsp;&nbsp;"op": "count",<br>&nbsp;&nbsp;"equals": 1<br>}</code></pre> | Duplicates from retries or loops |
+| Do the right **fields** hold? | `field_equals` | <pre><code>{<br>&nbsp;&nbsp;"op": "field_equals",<br>&nbsp;&nbsp;"equals": "active"<br>}</code></pre> | Wrong values written correctly |
+| Do **related** records line up? | `var_equals` | <pre><code>{<br>&nbsp;&nbsp;"op": "var_equals",<br>&nbsp;&nbsp;"a": "customer.id",<br>&nbsp;&nbsp;"b": "invoice.customer_id"<br>}</code></pre> | Invoice pointing at the wrong customer |
+| What must **not** exist / what **changed**? | `not`, `snapshot_changed` | <pre><code>{<br>&nbsp;&nbsp;"op": "not",<br>&nbsp;&nbsp;"arg": { ... }<br>}</code></pre> | Orphans, double-charges, no-op tasks |
+
+A robust condition usually answers at least three of them. A fragile
+one answers only the first, or worse, answers none and trusts the
+agent's word.
+
+### From rule to condition: design before you write JSON
+
+The DSL is small, but jumping straight to JSON produces conditions
+that *look* complete and verify nothing. The habit that prevents
+this is two steps: translate the business rule into the five
+questions, then sketch the evaluation as a tree. The JSON is just
+that tree serialized.
+
+**Step 1, the worksheet.** For every task, fill this in before
+touching the DSL:
+
+| Slot | Your answer | Becomes in the DSL |
+| --- | --- | --- |
+| Inputs | What does the task receive? | `$ref` values in `where` clauses |
+| Expected writes | What records must exist when it ends? | `exists` leaves |
+| Cardinality | Exactly how many of each? | `count` + `equals` |
+| Relations | Which records must point at which? | scoped `$ref`, `var_equals` |
+| Negative space | What must NOT exist or change? | `not`, `snapshot_changed` |
+
+**Step 2, sketch the tree.** Conditions are boolean trees, and the
+two kinds of nodes behave very differently:
+
+- **Internal nodes** (`all`, `any`, `not`, `within_window`) only
+  combine or decorate verdicts. They never touch your systems.
+- **Query leaves** (`exists`, `count`, `snapshot_changed`) are the
+  only nodes that talk to your adapters. Every check against the
+  outside world starts here.
+- **Binding inspectors** (`field_equals`, `var_equals`) do not query
+  anything. They read fields of records already fetched by an
+  `exists`/`count` and compare them, which is why they can only run
+  on values an earlier leaf bound.
+
+A useful sketch, one line per leaf:
+
+```
+all of:
+  exists?  crm.customer WHERE email = input.email
+           -> bind as `customer`
+  count?   billing.invoices WHERE customer_id = customer.id
+           -> must equal 1
+  not?     exists billing.invoice WHERE customer_id = customer.id
+                AND status = "void"
+```
+
+As a tree, the same thing:
+
+```
+all                      <- verdict = worst of children
+├── exists (crm)         <- queries the CRM adapter
+│   └── as: customer     <- binds the record for $ref
+├── count (billing)      <- queries the billing adapter
+└── not
+    └── exists (billing) <- queries the billing adapter
+```
+
+Each `exists?`/`count?`/`not?` line is one leaf or one wrapper, and
+each `->` line is a detail of that node (`as`, `equals`, scope).
+When the sketch is right, writing the JSON is transcription, not
+design.
+
+**Worked example, one business rule end to end.** Take the rule:
+*"when the billing agent onboards a customer it must create exactly
+one invoice for them, and no voided invoice may exist for that
+customer."*
+
+Answering the worksheet:
+
+- **Inputs**: `input.email`, the customer identifier the task carries.
+- **Expected writes**: one customer record in the CRM, one invoice in
+  billing.
+- **Cardinality**: exactly 1 invoice. A retry must not produce 2.
+- **Relations**: the invoice's `customer_id` must equal the customer's
+  real id, not just any id.
+- **Negative space**: no invoice with `status: "void"` linked to that
+  customer.
+
+In pseudocode, before any JSON exists:
+
+```
+customer = FIND crm.customers WHERE email = input.email
+REQUIRE customer exists                        else not_met
+REQUIRE COUNT billing.invoices
+        WHERE customer_id = customer.id == 1
+REQUIRE NOT EXISTS billing.invoices
+        WHERE customer_id = customer.id AND status = "void"
+```
+
+The same tree, drawn:
+
+```mermaid
+flowchart TD
+    ALL["all"] --> C1["exists · crm.customer<br/>email = input.email<br/>bind as: customer"]
+    ALL --> C2["count · billing.invoices<br/>customer_id = customer.id<br/>equals: 1"]
+    ALL --> N1["not"]
+    N1 --> C3["exists · billing.invoice<br/>customer_id = customer.id<br/>status = void"]
+```
+
+Each `REQUIRE` is one leaf; the three together are wrapped in `all`.
+Notice what the sketch already decided: the root combinator, the
+scope of every query (`input.email` and the `customer` binding), and
+the fact that `not` wraps a leaf instead of standing alone. The
+sections below dissect what each leaf proves and the failure modes
+to avoid; by then the JSON should feel like the last step, not the
+first.
+
+### How a condition evaluates
+
+Before any JSON, the shape of the thing you are writing. A condition
+is a tree whose nodes do one of three jobs, and the verdict is
+whatever the worst child reports, propagated upward:
+
+```mermaid
+flowchart TD
+    T["task ends"] --> ROOT{"root combinator<br/>all · any · not"}
+    ROOT --> Q["query leaves<br/>exists · count · snapshot_changed"]
+    ROOT --> B["binding checks<br/>field_equals · var_equals"]
+    ROOT --> S["claimed data<br/>steps.* · tool reports"]
+    Q --> V["leaf verdicts"]
+    B --> V
+    S --> X["never met:<br/>inconclusive / not_independent"]
+    V --> R{"combine up"}
+    R --> M["met"]
+    R --> N["not_met"]
+    R --> U["inconclusive"]
+```
+
+Internal nodes only combine child verdicts and never touch your
+systems. Query leaves are the only nodes that re-read the outside
+world. Binding checks compare fields of records an earlier leaf
+fetched. And claimed data, the agent's own narrative, is a dead end:
+it can never produce `met`. The JSON blocks below are this diagram
+written literally.
+
+### Anatomy of a fragile condition
+
+```json
+{
+  "op": "field_equals",
+  "from": "steps",
+  "path": "crm.create_customer.status",
+  "equals": "ok"
+}
+```
+
+This looks reasonable and is worthless, for two independent reasons:
+
+1. **`steps` is claimed data.** It is what the *tool reported back to
+   the agent*, not an independent observation. The verifier refuses to
+   let claimed values prove anything: this node returns
+   `inconclusive / not_independent` every single time. The agent could
+   report `"status": "ok"` while the write silently failed. The
+   condition would "pass" on a lie.
+2. **It checks the report, not the world.** Even if it could evaluate,
+   it verifies the agent's narrative, not the CRM's state. The entire
+   point of Vexinter is that the CRM is the source of truth.
+
+The corrected version asks the real system:
+
+```json
+{
+  "op": "exists",
+  "system": "crm",
+  "query": {"type": "customer",
+            "where": {"email": {"$ref": "input.email"}}},
+  "as": "customer"
+}
+```
+
+`exists` queries the CRM adapter directly, scoped to *this task's*
+email via `$ref`. `as: "customer"` binds the found record so later
+nodes can reference `customer.id`. That binding is what makes the
+rest of the condition possible.
+
+### Anatomy of a robust condition
+
+Here is the Invoice Ninja condition from the quickstart, dissected:
+
+```json
+{
+  "op": "all",
+  "args": [
+    {"op": "exists", "system": "crm",
+     "query": {"type": "customer",
+               "where": {"email": {"$ref": "input.email"}}},
+     "as": "customer"},
+    {"op": "count", "system": "billing",
+     "query": {"type": "invoice",
+               "where": {"customer_id": {"$ref": "customer.id"}}},
+     "equals": 1}
+  ]
+}
+```
+
+Why each piece earns its place:
+
+- **`exists` + `as`**: proves the customer is *in the CRM* (not just
+  claimed), and binds its real `id` for downstream checks. If the
+  write failed, this is `not_met`, a true negative.
+- **`count` scoped by `$ref`**: counts invoices *for that customer
+  only*. An unscoped `{"type": "invoice"}` count would pass or fail
+  based on unrelated billing history. The most common way conditions
+  lie without technically lying.
+- **`equals: 1`**: the duplicate guard. If a retry created two
+  invoices, count is 2 → `not_met`. Presence-only checks miss this
+  entirely.
+- **`all`**: every clause must hold. Its semantics are worst-of:
+  any `not_met` child fails the whole condition; an `inconclusive`
+  child (source down, weak consistency) yields `inconclusive`, never
+  a false pass or false fail.
+
+What a *complete* version adds. The negative space:
+
+```json
+{"op": "not", "arg": {"op": "exists", "system": "billing",
+  "query": {"type": "invoice",
+            "where": {"customer_id": {"$ref": "customer.id"},
+                      "status": "void"}}}}
+```
+
+Now the condition also asserts *no voided invoice exists* for that
+customer, catching the "agent voided and recreated" failure mode
+that presence checks never see.
+
+### Common failure modes, and the fix
+
+| Fragile pattern | Why it fails | Robust pattern |
+| --- | --- | --- |
+| Reading `steps` / tool-returned fields | Claimed data can never yield `met` | Query the system of record (`exists`, `count`, `snapshot_changed`) |
+| Unscoped queries (`{"type": "invoice"}` with no `where`) | Counts/verifies unrelated records | Scope every query through `$ref` to `input.*` or a binding |
+| Presence without cardinality | Duplicates from retries pass silently | Add `count` with `equals` on the same scoped query |
+| Asserting mutable fields (`balance`, `status` that legitimately changes) | Fails for reasons unrelated to the task | Assert stable identity and relations (`var_equals`, ids, emails) |
+| Checking only what should exist | Misses forbidden side-effects | Add `not` + `exists`/`count` for the absence guarantees |
+| Treating `inconclusive` as failure or pass | Hides real uncertainty | Design for it: `inconclusive` means "couldn't determine". Recover or retry, don't ship around it |
+| One giant `all` with unrelated checks | One flaky source fails everything | Group by concern; use `any` only when alternatives are truly equivalent |
+
+### Reading the verdict evidence
+
+Every verification records *what was observed*, hashed, never the
+content, per node. When a verdict surprises you, read the evidence
+summary: it shows which system was queried, with what consistency,
+and when. `inconclusive` with `reason: "consistency"` means the source
+answered but not strongly enough. That is a signal to widen
+`within_window` (provisional compliance while the system settles) or
+to retry later, not to loosen the condition.
+
+`snapshot_changed` covers the "the world must have moved" case:
+it compares the query result against the snapshot taken when the
+task started, so "agent did something" becomes "state actually
+differs from before".
+
+### Handling inconclusive verdicts
+
+`inconclusive` is not a failure and not a pass: the verifier could
+not determine the outcome. Three causes produce it — weak consistency
+(`reason: "consistency"`: the source answered but not strongly
+enough), claimed data (`reason: "not_independent"`: the agent's own
+narrative was the only evidence), and unbound references. Each has a
+different correct response, and "just retry" or "give up after N"
+are both wrong defaults. The playbook below maps cause to action.
+
+**What the platform already does — do not rebuild it.**
+
+- The service schedules a follow-up re-verification automatically
+  whenever a verdict is `inconclusive` or `followup_required`
+  (`followup_delay_s`, 30 s by default; the reference scheduler makes
+  up to 3 attempts before handing the case to the recovery engine).
+- `within_window` converts *known-lagging* sources into provisional
+  `met` verdicts with a scheduled re-check — the right tool when the
+  system settles on its own.
+- The recovery engine re-verifies before acting and applies the
+  operation-class policy: `READ` retries/re-verifies up to 2 times,
+  `IDEMPOTENT_WRITE` up to 1 plus possible human approval,
+  `REVERSIBLE_WRITE` adds compensation, and
+  `EFFECTFUL_IRREVERSIBLE` never auto-retries. Exhausted or unsafe
+  cases escalate to the human decision queue, which re-verifies
+  state before executing anything.
+
+**Pattern 1 — let the platform re-verify (preferred).** If the
+inconclusive cause is consistency, wrap the leaf in `within_window`
+or simply let the scheduled follow-up run. Do not poll from the
+agent: verification is server-side and does not consume the agent's
+tool-call budget.
+
+**Pattern 2 — bounded backoff when you must re-issue work.** When
+`inconclusive` means the *operation itself* must be retried (a tool
+call timed out, the source was briefly unreachable), retry with
+exponential backoff and a hard cap — and always reuse the **same
+idempotency key**:
+
+```python
+import time
+
+def call_with_backoff(make_call, max_attempts=4):
+    """Re-issues an operation while outcomes stay inconclusive.
+
+    Delays: attempt 2 waits 1s, attempt 3 waits 2s, attempt 4 waits
+    4s — delay = 2**(attempt-1) seconds, capped by max_attempts.
+    """
+    for attempt in range(1, max_attempts + 1):
+        result = make_call()          # always passes the same
+                                      # idempotency_key
+        if result is not None:        # definitive outcome
+            return result
+        if attempt < max_attempts:
+            time.sleep(2 ** (attempt - 1))
+    raise RuntimeError("still inconclusive — escalate, do not loosen")
+```
+
+Idempotency interaction: the key deduplicates *task creation* and
+adapter-level retries. Reusing it across backoff attempts means a
+retried call returns the same logical operation instead of creating
+parallel work; minting a fresh key per attempt defeats
+deduplication and turns one intended write into several distinct
+ones — exactly the duplicate-effect failure that verification
+exists to catch. The recovery engine follows the same rule: its
+automatic retries reuse the original invocation's key, and for
+non-idempotent writes it only retries after an independent read
+proves no effect occurred.
+
+**Pattern 3 — escalate, don't loosen.** If the backoff budget
+exhausts, stop. The run moves to recovery and human review with the
+evidence attached. Widening `within_window` indefinitely or deleting
+the failing clause converts uncertainty into a false pass: a
+`not_met` you caused is recoverable, a `met` you manufactured is
+not.
+
+**Guardrail interaction — read before writing retry loops.** Backoff
+exists partly because the budget guardrails will stop you otherwise.
+Repeated calls that return the same outcome produce no new outcome,
+and `no_progress_window` (default 8 calls) or `loop_threshold`
+(default 3 identical consecutive calls) aborts the execution with
+`EXECUTION_LIMIT`. Identical inconclusive responses are the textbook
+no-progress pattern. Two consequences:
+
+- Space retries far enough apart that each attempt is a deliberate
+  decision, not a hot loop — and keep total attempts inside
+  `max_steps` and `deadline_s`.
+- Prefer the platform's scheduled follow-up over agent-side polling:
+  service-side re-verification does not burn the agent's tool-call
+  budget the way a retry loop does.
+
+### Ship checklist
+
+Before deploying a condition to production:
+
+- [ ] No assertion reads `steps` or any tool/agent-reported field
+- [ ] Every `system` query is scoped to this task's entities
+- [ ] Cardinality is asserted wherever duplicates are possible
+- [ ] Relations between records use `var_equals`, not just presence
+- [ ] Absence guarantees are expressed with `not`
+- [ ] No assertions on fields the task doesn't own and that change
+      for unrelated reasons
+- [ ] You have read a real `not_met` verdict's evidence and it points
+      at the right node
+
+---
+
+## Guardrails and plan limits
+
+### Plan feature gates
+
+Plans differentiate on features, not on how much work may run. What
+differs between plans is enforced per operation:
+
+| Feature | Community | Professional | Business |
+| --- | --- | --- | --- |
+| Registered agents | 3 | Unlimited | Unlimited |
+| MCP connectors | 1 | 5 | Unlimited |
+| Persistent keyring (`VEXINTER_KEYRING_DIR`) | In-memory keys only | FileKeyRing | FileKeyRing |
+| GDPR erasure endpoints | 403 | Enabled | Enabled |
+| Per-task token ceiling | `VEXINTER_COMMUNITY_MAX_TOKENS` (50,000) | Plan default + custom budgets | Plan default + custom budgets |
+| Concurrent instances | No cap | `max_instances` in license (5) | Unlimited |
+
+- **Agents** are capped at enrollment (`POST /v1/identity/agents`
+  returns 403 past the cap). Agents bound to a tenant do not count:
+  they are governed by the operator-configured per-tenant limits
+  instead (see "Tenant binding" under Authentication).
+- **MCP connectors** are counted at startup: the number of
+  `MCPAdapter` instances in `VEXINTER_ADAPTERS` must not exceed the
+  plan cap, an over-cap configuration fails fast with a clear error.
+- **Keyring**: on Community, `VEXINTER_KEYRING_DIR` falls back to
+  in-memory keys with a warning, encrypted data does not survive
+  restarts. Paid plans get the persistent `FileKeyRing`.
+- **GDPR endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`) return 403 on
+  Community.
+- Gates resolve from the verified license document on each operation,
+  so an upgrade takes effect within the license cache TTL (24 h), no
+  restart required. The MCP connector count is the exception: it is
+  static config validated at boot.
+
+#### Preserving state on self-hosted deployments
+
+The durable-store requirement is unchanged. The default in-memory
+event store resets **everything**, executions, memory and the audit
+log, on every restart. Any deployment that must keep history must run
+on PostgreSQL (`DATABASE_URL` / `POSTGRES_*`).
+
+Common ways teams accidentally reset state:
+
+- **Ephemeral databases in CI/CD.** Pipelines that recreate the
+  Postgres container (or the whole compose stack) on every deploy
+  destroy executions, memory and counters along with everything else.
+- **Stateless pods.** On Kubernetes, running Postgres inside the app
+  pod (or on an `emptyDir` volume) means every pod reschedule or
+  rolling update wipes the data.
+- **Restores and migrations.** Rebuilding the database from an old
+  backup rolls state back to whatever it was at backup time.
+
+Recommended architecture for production self-hosted installs:
+
+- **Dedicated persistent volume for the database.** Postgres data
+  gets its own volume, separate from application containers, so
+  application redeploys never touch it.
+- **Kubernetes:** run Postgres as a `StatefulSet` (or a managed
+  instance) with a `PersistentVolumeClaim` using a `Retain` reclaim
+  policy. Never mount the database on the same PVC/lifecycle as the
+  Vexinter pods. Pod churn must not be able to destroy the volume.
+  Exclude the database workload from the ephemeral CI pipeline.
+- **The license is the enforcement layer.**
+  Feature gates resolve from the signed license document, not from
+  the database, so wiping local state cannot unlock a paid plan.
+
+### Idempotency
+
+`POST /v1/tasks` accepts `idempotency_key`. Retrying after a network
+cut returns the **same task** with `deduplicated: true` and does not
+create a duplicate. Reusing a key with a different payload returns
+`409`. Keys are deduplicated through the event store: on PostgreSQL
+they survive restarts; on the default in-memory store they do not
+(see "Preserving state on self-hosted deployments").
+
+Scope note: idempotency deduplicates *task creation* and adapter-level
+retries. It does not prevent an agent from issuing two distinct write
+calls, verification detects the duplicate effect (e.g. oracle record
+count > 1), fails the condition and escalates; nothing is silently
+merged or dropped. That detection is measured, not theoretical: in
+the benchmark's adversarial configurations Vexinter escalated every
+duplicate-effect run through the oracle count and never reported one
+as success
+([§4.5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#45-local-4b-models-llamacpp-server),
+[§4.6](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#46-abliterated-model-under-adversarial-directive-qwen35-4b)).
+
+### Budgets
+
+Each task accepts an optional `budget`:
+
+```json
+{
+  "max_tokens": 50000,
+  "max_usd": 0.50,
+  "max_steps": 40,
+  "deadline_s": 600,
+  "loop_threshold": 3,
+  "cycle_threshold": 3,
+  "no_progress_window": 8
+}
+```
+
+- `max_tokens` is the **reliable** ceiling, `max_usd` depends on the
+  client-supplied `model_pricing` table and is only as accurate as that
+  table.
+- Community tasks are hard-capped at `VEXINTER_COMMUNITY_MAX_TOKENS`
+  (default 50,000) regardless of what the client asks for.
+- Creating a task without a budget logs a warning; explicit budgets are
+  recommended for production.
+
+### Execution guardrails
+
+The budget tracker enforces, per execution (invoke and MCP paths):
+
+| Guardrail | Default | Env override |
+| --- | --- | --- |
+| Max tool calls per execution | 100 | `VEXINTER_MAX_STEPS` or `budget.max_steps` |
+| Wall-clock deadline | 1800 s | `VEXINTER_TASK_DEADLINE_S` or `budget.deadline_s` |
+| Identical consecutive calls | 3 | `VEXINTER_LOOP_THRESHOLD` or `budget.loop_threshold` |
+| Repeating cycles (period 2–8) | 3 repetitions | `VEXINTER_CYCLE_THRESHOLD` or `budget.cycle_threshold` |
+| No-progress window | 8 calls | `VEXINTER_NO_PROGRESS_WINDOW` or `budget.no_progress_window` |
+
+A "no-progress" violation means a sliding window of N calls produced
+**no new outcome** (tool + args + result). Repeated calls that return
+different data, legitimate polling, count as progress.
+
+Violations abort the execution with an `EXECUTION_LIMIT` audit event;
+the task can then be recovered or completed manually.
+
+The governance path itself is cheap: a median of 3.0 ms per task
+lifecycle without failures and 6.9 ms when the verify → recover →
+retry path runs, p99 ≤ 11.7 ms (embedded store; PostgreSQL adds
+per-append latency). Agent model time dominates by orders of
+magnitude
+([BENCHMARK.md §7](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#7-cost-and-overhead)).
+
+---
+
+## SDKs
+
+### Python: sync and async
+
+```python
+from vexinter.remote import RemoteRuntime, RemoteTask
+
+with RemoteRuntime("http://localhost:8000", credentials=creds) as rt:
+    with RemoteTask(rt, agent="bot-1", objective="...",
+                    condition={...},
+                    idempotency_key="order-12345",
+                    budget={"max_tokens": 50000}) as t:
+        t.tools.crm.create_customer({...})
+        print(t.verify().status)
+```
+
+`AsyncRemoteTask`/`AsyncRemoteRuntime` mirror the same API with
+`await`. Both accept `idempotency_key` and `budget` (a `Budget`
+instance or a dict with the fields above).
+
+### TypeScript
+
+```bash
+npm install @vexinter-ai/sdk
+```
+
+```ts
+import { AsyncRemoteRuntime, createAgentKeyMaterial } from '@vexinter-ai/sdk'
+
+// Admin plane: enroll agent, spawn instance, issue credential
+const adm = new AsyncRemoteRuntime({
+  endpoint: 'http://localhost:8000',
+  adminToken: process.env.VEXINTER_ADMIN_TOKEN!,
+})
+await adm.enrollAgent('bot-ts', { allowedTools: ['crm.create_customer'] })
+const inst = await adm.spawnInstance('bot-ts')
+const creds = await adm.issueCredential(inst.instance_id, createAgentKeyMaterial())
+
+// Data plane
+const rt = new AsyncRemoteRuntime({ endpoint: 'http://localhost:8000', credentials: creds })
+const task = await rt.task({
+  agent: 'bot-ts', objective: 'Create customer', condition: {...},
+  idempotencyKey: 'order-12345',
+  budget: { max_tokens: 50000 },
+}).enter()
+console.log((await task.verify()).status)
+```
+
+The wire envelopes are identical in both SDKs, interoperability is
+tested in both directions.
+
+---
+
+## HTTP API overview
+
+Base URL: your deployment URL, `http://localhost:8000` for the
+`docker compose` quickstart above, or your own domain in production.
+Interactive reference: `GET /openapi.json`.
+
+**Errors and rate limits:** errors return an HTTP status with a JSON
+body (`{"detail": "..."}`). Status codes in use: `400` malformed
+request, `401` missing/invalid credential or signature, `403`
+forbidden (admin required, suspended tenant, license instance cap),
+`404` unknown resource, `409` idempotency-key payload conflict,
+`422` validation failure, `429` rate limit or tenant quota exhaustion.
+
+`429` covers two cases: per-client rate limiting
+(`VEXINTER_RATE_LIMIT_RPS`, default 100; `VEXINTER_RATE_LIMIT_BURST`,
+default 20. The response includes `retry_after` seconds) and the
+operator-configured per-tenant daily execution limit
+(`max_executions_per_day` in the tenant's tier quotas, enforced only
+for agents bound to a tenant). Long result sets are
+paginated where the endpoint supports it. Check `/openapi.json` for
+each operation's parameters.
+
+### Authentication
+
+Three credential types, used in different planes:
+
+- **Admin token** (`X-Vex-Admin` header or `vex_spa` HttpOnly cookie
+  after `POST /v1/auth/login`): operator console, admin endpoints,
+  `/metrics`. This token grants full control of the deployment: keep it
+  server-side only, rotate it on a schedule, and never ship it in
+  client-side code. The TypeScript `adminToken` option is for trusted
+  backend scripts, not browser bundles. Off localhost it must only travel over
+  TLS.
+- **Agent credential**: data plane, task creation, tool invocation,
+  verification. Credentials are issued per agent instance and carry
+  the agent's allowed-tool policy. There is no bearer token: every
+  request is signed with the agent's Ed25519 private key via the
+  `X-Vex-Credential`, `X-Vex-Timestamp`, `X-Vex-Sequence` and
+  `X-Vex-Signature` headers; the SDKs do this automatically.
+- **Tenant binding**: agents can be bound to a tenant, in which case
+  they authenticate with the same signed credential and inherit the
+  operator-configured tenant limits (daily execution quota, agent
+  caps) and suspension status.
+
+### Core endpoints
+
+| Method & path | Purpose |
+| --- | --- |
+| `POST /v1/tasks` | Create a task (`idempotency_key`, `budget`, `condition`, `input`) |
+| `GET /v1/tasks/{id}` | Task state and verdict |
+| `POST /v1/tasks/{id}/invoke` | Invoke a declared tool inside the task |
+| `POST /v1/tasks/{id}/verify` | Evaluate the condition → verdict |
+| `POST /v1/tasks/{id}/complete` | Close the task |
+| `POST /v1/tasks/{id}/recover` | Recover an aborted/failed task |
+| `GET /v1/tasks/{id}/events` | Event stream for the task |
+| `GET /v1/tasks/{id}/audit` | Audit-chain verification |
+| `POST /v1/tasks/{id}/subtasks` | Delegate a bounded subtask |
+| `GET /v1/tasks/{id}/subtasks` | List subtasks |
+| `POST /v1/tasks/{id}/mcp/invoke` | Invoke an MCP-proxied tool |
+| `POST /v1/tasks/{id}/delegation/{sequential,parallel}` | Multi-agent delegation |
+| `GET/POST /v1/tasks/{id}/messages` | Agent-to-agent signed messages |
+| `POST /v1/cases/{id}/decide` | Human-in-the-loop decision |
+| `GET /v1/tasks/{id}/hitl/pending` | Pending HITL cases |
+| `POST /v1/privacy/erase` | GDPR erasure for an execution |
+| `GET /v1/gdpr/erasure-requests` | Erasure request status (admin) |
+| `GET /v1/memory`, `/v1/memory/search` | Cross-session memory |
+| `GET /v1/events` | Global event query (admin) |
+| `GET /metrics` | Prometheus metrics (admin) |
+| `GET /health`, `/ready`, `/live` | Probes |
+
+Admin plane (all under `X-Vex-Admin` or the SPA cookie):
+`/v1/admin/summary`, `/v1/admin/tasks/{id}`, `/v1/admin/tenants*`
+(CRUD, suspend/activate, members, agent binding), `/v1/identity/*`
+(agent enrollment, instances, credentials, rotation), `/v1/cases*`,
+`/v1/chains/verify`, `/v1/metrics`.
+
+---
+
+## Configuration
+
+Copy `.env.example` to `.env`. The essentials:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` / `POSTGRES_*` | PostgreSQL event store (required in production) |
+| `VEXINTER_ADMIN_TOKEN` | Operator token for the admin plane |
+| `VEXINTER_DEV_MODE` | `1` honors `VEXINTER_DEFAULT_PLAN`; unset in prod |
+| `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity for the usage meter when the credential is not bound to a tenant |
+| `VEXINTER_MAX_STEPS` | Default per-execution tool-call cap (100) |
+| `VEXINTER_TASK_DEADLINE_S` | Default per-execution deadline (1800) |
+| `VEXINTER_COMMUNITY_MAX_TOKENS` | Community per-task token ceiling (50000) |
+| `VEXINTER_MAX_SUBTASK_DEPTH` | Subtask nesting limit (3) |
+| `VEXINTER_MAX_SUBTASKS_PER_TASK` | Subtasks per task (32) |
+| `VEXINTER_LICENSE_BASE_URL` | License document endpoint (Pro only) |
+| `VEXINTER_LICENSE_ID` | Customer id (`lic_…`) the service fetches (Pro only) |
+| `VEXINTER_LICENSE_TOKEN` | Secret license/download token (Pro only) |
+| `VEXINTER_LICENSE_CACHE` | On-disk license cache path (Pro only) |
+| `VEXINTER_LICENSE_TTL_S` | License cache TTL before revalidation (86400) |
+| `VEXINTER_LICENSE_MAX_STALE_S` | Max staleness when the endpoint is down (604800) |
+| `VEXINTER_DEFAULT_PLAN` | Plan override, honored only with `VEXINTER_DEV_MODE=1` |
+| `VEXINTER_RATE_LIMIT_RPS` / `VEXINTER_RATE_LIMIT_BURST` | Per-client API rate limit (100 / 20) |
+| `VEXINTER_NOTIFY_WEBHOOK_URL` | Outbound notifications webhook (Slack-compatible) |
+| `VEXINTER_NOTIFY_EVENTS` | Comma-separated event types to notify (default: all noteworthy) |
+
+`VEXINTER_LICENSE_PUBKEY`/`VEXINTER_LICENSE_PUBKEYS` are deprecated and
+ignored, the verification root key is embedded in the package.
+
+License variables are read by `vexinter-pro`; the Community core
+ignores them. Values for `VEXINTER_LICENSE_*` arrive in the Pro
+welcome email.
+
+---
+
+## Observability and audit
+
+- `GET /metrics`, Prometheus exposition (admin auth).
+- `GET /openapi.json`, full OpenAPI schema.
+- Every state transition lands on a hash-chained event store;
+  `GET /v1/tasks/{id}/audit` verifies the chain for a task.
+- Guardrail violations and license state changes are audit events.
+
+## Notifications
+
+Set `VEXINTER_NOTIFY_WEBHOOK_URL` to receive outbound notifications for
+noteworthy store events, executions completing, verifier verdicts,
+policy/tool rejections, recovery decisions, human-approval requests,
+privacy erasures, guardrail trips, etc.
+
+The dispatcher POSTs a JSON body with both Slack-compatible `text` and
+Discord-compatible `content` fields plus structured fields
+(`event_type`, `summary`, `task_id`, `execution_id`, `agent_id`,
+`data`), so Slack and Discord incoming-webhook URLs work as-is and
+generic receivers can consume the structured payload.
+Delivery is asynchronous and best-effort: a bounded queue feeds the
+channels, full queues drop and count notifications, and channel
+failures are logged, they never block or lose store events.
+
+`VEXINTER_NOTIFY_EVENTS` optionally restricts which event types are
+emitted (comma-separated `EventType` values, e.g.
+`execution.completed,verifier.verdict,tool.rejected`).
+
+**Slack**: create an app at api.slack.com → *Incoming Webhooks* →
+*Activate Incoming Webhooks* → *Add New Webhook to Workspace* → pick a
+channel → copy the `https://hooks.slack.com/services/...` URL.
+
+**Discord**: server → *Channel Settings* → *Integrations* → *Webhooks*
+→ *New Webhook* → *Copy Webhook URL*.
+
+**Generic receivers**: any HTTP endpoint accepting a JSON POST, the
+structured fields carry the full event context.
+
+## Memory
+
+Cross-session memory is built in (`GET /v1/memory`,
+`/v1/memory/search`) and organized in three scopes:
+
+- **Episodic**, concrete events with timestamps.
+- **Semantic**, general facts and knowledge.
+- **Working**, active task context.
+
+Entries carry embedding vectors for semantic search, a temporal decay
+factor, and an expiry model with periodic re-verification. Scoped
+access, GDPR erasure (`POST /v1/privacy/erase`) and audit coverage are
+part of the same store, memory is evidence, not a black box.
+
+Those properties are conformance-tested, not just documented: a
+deterministic suite checks ten governance properties (refuted
+knowledge never served, no cross-agent leakage, expiry, provenance
+gating, erasure markers) and an LLM-agent variant shows a real model
+answering correctly 10/10 from governed memory where an ungoverned
+store was fooled 9/10
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+
+**Persistence:** the default event store is in-memory for development;
+production deployments persist to PostgreSQL via `DATABASE_URL` /
+`POSTGRES_*`. Sensitive fields can be redacted at rest through the
+privacy layer; see the Compliance tab for encryption-at-rest and
+key-management guidance.
