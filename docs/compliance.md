@@ -1,0 +1,213 @@
+# Compliance & Security
+
+Licensing, data protection, key management and the honest limits of
+the verification model, for security, legal and ops reviewers.
+
+---
+
+## Plans and licensing
+
+- **Community**, free, source-available under the Vexinter Community
+  License (non-commercial; converts to MIT two years after each
+  release). Sized as a complete development sandbox, not a trial.
+- **Professional / Business**, commercial plans under the
+  [Terms of Service](https://vexinter.com/terms). Pro capabilities
+  ship as a separately signed package: plan validation is
+  cryptographically bound to the software itself, so a valid plan can
+  only come from a genuine signed license document, never from
+  configuration or client-side changes.
+- License documents are Ed25519-signed (v2: payload signed by a
+  document key that is itself attested by a vendor **root key
+  compiled into the Pro binaries** at build time). This is the
+  enterprise guarantee: your infrastructure never has to trust an
+  external verification service. Signature validation happens
+  locally on every fetch, and the daily license check only refreshes
+  the document (a 7-day offline grace means the vendor backend is
+  never in your critical path). Wheel downloads are served only over
+  TLS from the authenticated package endpoint while the license is
+  active. License documents
+  are fetched from `VEXINTER_LICENSE_BASE_URL` with the
+  `VEXINTER_LICENSE_TOKEN` Bearer credential (license endpoint only; the customer id alone is
+  not sufficient), cached
+  for `VEXINTER_LICENSE_TTL_S` (default 24 h) and accepted stale for
+  at most `VEXINTER_LICENSE_MAX_STALE_S` (default 7 days) if the
+  endpoint is unreachable.
+- Paid plans are also bound to infrastructure: the signed document
+  carries `max_instances` (Professional: 5 concurrent agent instances,
+  Business: unlimited). Plan capacity is explicit and enforced at
+  spawn time, so one seat cannot stretch across an unbounded fleet.
+
+### License lifecycle and degradation
+
+**Resolution timeline.** The license document is cached for
+`VEXINTER_LICENSE_TTL_S` (24 h). If the license endpoint is
+unreachable, the cached document is accepted stale for up to
+`VEXINTER_LICENSE_MAX_STALE_S` (7 days). A network outage does not
+degrade a paying customer within that window. **Past the window**,
+the instance can no longer verify the document and resolves to
+Community limits until the endpoint is reachable again; running work
+is still not interrupted, only new operations are held to Community
+allowances. A **cancelled or expired** document resolves to
+Community immediately, regardless of the stale window.
+
+**Fully offline deployments.** `VEXINTER_LICENSE_MAX_STALE_S=-1`
+disables the staleness cap: the last verified document is served
+indefinitely while the endpoint stays unreachable. This is the
+intended mode for air-gapped or intermittently connected
+environments, and the Business plan's offline license is issued for
+exactly this case. The trade-off is deliberate: an uncapped stale
+cache means a revoked subscription keeps working until the document
+naturally expires (`valid_until`), so offline mode should only be
+enabled where the operator controls both the deployment and the
+subscription lifecycle.
+
+**What changes when a plan degrades to Community.** Degradation is a
+*limit* change, not a shutdown. Vexinter never destroys customer
+infrastructure:
+
+- **Running work completes.** Nothing is killed mid-flight: running
+  executions finish under their own budget and guardrail limits.
+  Task volume is never limited on any plan; what *is* enforced are
+  the feature gates below.
+- **Instances are not revoked.** "Agent instances" are identity
+  enrollments, not containers. Vexinter does not manage or destroy
+  customer containers at all. Enrolled agents and issued credentials
+  keep working after a downgrade; only *spawning new* instances is
+  capped, and only for paid plans (Professional: 5). Community has
+  **no instance cap**, so existing fleets are unaffected. Credentials
+  are revoked only by explicit admin action
+  (`DELETE /v1/identity/credentials/{id}`), never automatically.
+- **Plan-gated features resolve to Community.** Anything licensed to
+  paid tiers falls back to Community limits on the next license
+  resolution, within the 24 h cache TTL at most:
+  - **Registered agents**: Community allows 3; new enrollments beyond
+    the cap are rejected with 403 until the plan is upgraded.
+  - **MCP connectors**: Community allows 1; Professional 5; Business
+    unlimited. The count is validated at startup against the resolved
+    plan, an over-cap configuration fails fast with a clear error.
+  - **Persistent encrypted memory**: Community gets the in-memory
+    privacy store (volatile keys, lost on restart). `VEXINTER_KEYRING_DIR`
+    only produces a persistent `FileKeyRing` on paid plans.
+  - **GDPR erasure endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`):
+    paid plans only, they return 403 on Community.
+  - **Per-task token ceiling**: Community executions are capped at
+    `VEXINTER_COMMUNITY_MAX_TOKENS` (default 50,000); paid plans get
+    the higher default and custom budgets.
+
+**Client-side handling.** `GET /v1/billing/usage` (admin auth)
+reports the resolved plan and its feature allowances, so integrations
+can display plan state without guessing. There is no volume rejection
+to retry: only the feature gates above do.
+
+See `TERMS-OF-SERVICE.md` for the full plan table and the
+`LICENSE-COMMUNITY.md` file for the community license text.
+
+---
+
+## Data protection and GDPR
+
+### Right to erasure
+
+<div class="callout">
+<strong>Legal review required — read before relying on this
+endpoint.</strong> The erasure endpoint performs cryptographic
+destruction exactly as specified below, but whether retaining
+encrypted residue satisfies an erasure request is a <em>legal</em>
+determination, not a technical one. It depends on your
+jurisdiction, your role under GDPR or equivalent regimes, and the
+specifics of the request. That decision must be made by your
+organization's legal counsel; this documentation cannot make it for
+you. Vexinter provides the mechanism and documents precisely what
+remains after erasure. Confirming that the residue is acceptable is
+your compliance obligation.
+</div>
+
+`POST /v1/privacy/erase` performs per-person erasure: sensitive fields
+are encrypted at rest (`PrivacyStore`, AES-256-GCM, one key per
+execution) and erasure destroys the content keys, crypto-shredding,
+while the ciphertext remains in the append-only log and the hash
+chain stays verifiable (`store.verify_chain()` still passes).
+`GET /v1/gdpr/erasure-requests` exposes erasure request status to
+admins. Both endpoints are **paid-plan features** (Professional and
+Business); on Community they return 403, matching the pricing page.
+
+**Erasure limitations (read before relying on this for compliance):**
+erasure is crypto-shredding, ciphertext stays in the append-only
+log, physical erasure is not guaranteed, and whether encrypted
+records satisfy an erasure request is a jurisdiction-dependent legal
+question. The shared-responsibility analysis lives in the Overview
+tab under **A shared responsibility model**. The memory conformance
+suite exercises this path and documents the residue it leaves
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+
+### Data at rest, keys and rotation
+
+What Vexinter encrypts at the application layer, what remains in
+cleartext, where the responsibility boundary sits, the disk-encryption
+options (LUKS, cloud volume encryption, managed-Postgres CMK),
+secrets placement and the full credential-rotation procedure are
+consolidated in **Production architecture and responsibility**
+(Deployment tab). That matrix is the canonical statement of who
+secures what; this section exists so reviewers know where to look.
+
+---
+
+## Secure agent-to-agent messaging
+
+Agent messages travel as signed, end-to-end encrypted envelopes over
+`GET/POST /v1/tasks/{id}/messages`:
+
+- **Encryption**: ephemeral X25519 ECDH per message → HKDF → AES-256-GCM.
+  The service relays ciphertext; it cannot read message bodies.
+- **Authentication**: Ed25519 signatures over the envelope, verified
+  against the sender's registered public keys, with validity-window and
+  replay/sequence checks.
+- **Rotation**: key material rotates with a grace window so in-flight
+  messages still verify; rotation is an admin-plane operation
+  (`/v1/identity/*`).
+- **Threat model**: encryption is ephemeral-static ECDH. Message
+  bodies have forward secrecy against ephemeral-key disclosure, but
+  **not** against compromise of the recipient's long-term private key
+  (past messages to that recipient become decryptable). The relay sees
+  metadata, sender, recipient, timestamps and sizes, but never
+  content. Protect the admin plane and key storage accordingly.
+
+Measured, not just specified: a deterministic suite built from the
+service's own rejection reasons saw all 55 attack deliveries
+rejected *and audited* (forged signatures, replays, revoked or
+expired credentials, binding mismatches), where an encrypt-and-send
+envelope accepted 35 of them. With a real model facing the inbox,
+injected instructions executed 0/10 times through the governed
+channel versus 8/10 unfiltered
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+
+---
+
+## Verification caveats
+
+Verification is only as good as the condition you write. The honest
+boundaries of the model (authored conditions, evidence-not-absolution
+verdicts, claimed-data rules, consistency semantics, cost) are
+consolidated under **A shared responsibility model** in the Overview
+tab. For the constructive counterpart, how to write conditions that
+avoid these failure modes, see **Designing verification conditions**
+in the Developers tab.
+
+The benchmark publishes its own list of what is and is not claimed:
+only models up to ~5B parameters were tested, all failures were
+injected rather than natural, success conditions were authored by
+the Vexinter team, and no claim is made that post-hoc verification
+"at all" drives the result versus what Vexinter specifically adds
+([§9](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
+Read it as part of this threat model.
+
+---
+
+## Deployment hardening notes
+
+Transport, durability, scaling and secrets-placement requirements are
+consolidated in **Production architecture and responsibility**
+(Deployment tab). TLS termination, the single-scheduler rule,
+Postgres persistence, multi-node messaging constraints and secret
+handling each appear there as explicit matrix rows — that document is
+the canonical checklist for production self-hosted deployments.
