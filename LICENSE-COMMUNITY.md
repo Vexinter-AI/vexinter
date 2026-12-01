@@ -107,6 +107,7 @@ Publication Dates of record:
 | Version | Publication Date | Converts to MIT on |
 | --- | --- | --- |
 | v0.6.0 | 2026-11-30 | 2028-11-30 |
+| v0.6.1 | 2026-12-01 | 2028-12-01 |
 
 ---------------------------------------------------------------------
 5. Patent Grant and Third-Party Components
