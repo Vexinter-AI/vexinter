@@ -1011,6 +1011,29 @@ def test_collaborators_and_closure_survive_a_restart():
     run = app2.state.runtime.runs[tid]
     assert run.collaborators == ["b"] and run.completed is True
 
+
+def test_collaborator_message_attributes_the_real_sender():
+    """A collaborator acting on the owner's task must be recorded as the
+    sender — not the task owner — in both message events."""
+    app = _app(adapters=[CrmSystem(), BillingSystem()])
+    va, _, _ = _agent(app)
+    vb = _other_agent(app, "b")
+    with va.task(agent="a", objective="o", condition=COND,
+                 input={"email": EMAIL}) as ta:
+        va.remote._http.request(
+            "POST", f"/v1/tasks/{ta.task_id}/collaborators", {"agent": "b"})
+        vb.remote._http.request(
+            "POST", f"/v1/tasks/{ta.task_id}/messages",
+            {"to_agent": "a", "content": {"note": "ping"}})
+        sent = [e for e in ta.events()
+                if e.type.value == "agent.message.sent"]
+        received = [e for e in ta.events()
+                    if e.type.value == "agent.message.received"]
+        assert sent and all(e.agent_id == "b" for e in sent)
+        assert received and all(
+            e.payload.get("from_agent") == "b" for e in received)
+
+
 def _signed_post(app, path, payload, creds, extra_headers=None):
     """Signed POST (same material as RemoteHttp.request)."""
     import time as _t
