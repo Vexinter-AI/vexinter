@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective date:** November 30, 2026
+**Effective date:** December 1, 2026
 **Controller:** Facundo Oyola (Vexinter), Argentina
 **Contact:** legal@vexinter.com
 
@@ -103,6 +103,23 @@ technical request data (IP address, user agent) to deliver and protect
 the site, under its own privacy policy (**legitimate interest** in
 keeping the site available and secure).
 
+### 2.8 Website feedback form
+
+The feedback form at `vexinter.com/feedback` collects the answers you
+choose to submit (what you were building, what motivated you, whether
+the installation succeeded, which feature helped, what blocked you),
+an optional technical-error report and an optional contact email. We
+also record the submission timestamp, your user agent and your IP
+address for spam prevention (per-IP rate limiting and, when enabled,
+a Cloudflare Turnstile challenge).
+
+Submissions are stored as JSON objects in Cloudflare R2 and a copy is
+sent by email to our support inbox via Resend so the team is notified.
+We use this data to improve the product and fix defects
+(**legitimate interest**; **consent** for the optional contact email).
+Do not include secrets, credentials or other people's personal data in
+your feedback.
+
 ---
 
 ## 3. Cookies
@@ -127,9 +144,9 @@ keeping the site available and secure).
 | Provider | Purpose | Data involved |
 | --- | --- | --- |
 | Polar | Payments, Merchant of Record, invoicing | Payment and billing data |
-| Cloudflare | DNS, website hosting, billing Worker, security | Technical request data, license-check logs |
+| Cloudflare | DNS, website hosting, billing Worker, security | Technical request data, license-check logs, feedback submissions |
 | GitHub / npm | Source code and SDK distribution | Account data held by those platforms |
-| Resend | Transactional email (welcome, license delivery) | Email address, name |
+| Resend | Transactional email (welcome, license delivery, internal feedback notifications) | Email address, name, feedback submission content when provided |
 | Backblaze B2 | Encrypted backup of billing and license records | Encrypted copies of signed license documents and referral records (client-side encrypted; the provider cannot read them) |
 | Creator-selected payout rail | Sending commission payments | Payout details the creator provides (e.g. bank account or wallet address), name, amount |
 
@@ -156,6 +173,9 @@ transfers originating in Argentina.
   years (see §2.2).
 - **Support correspondence**: retained for the duration of the
   relationship plus **3 years** for legal claims.
+- **Feedback submissions**: retained for up to **3 years** for product
+  improvement and defect analysis, aligned with support
+  correspondence; deletable on request.
 - **Referral records**: retained for **10 years** for commission
   accounting and tax obligations (AFIP/ARCA).
 - **Creator payout data**: retained for the duration of the
