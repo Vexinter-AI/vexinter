@@ -193,3 +193,4 @@ repository.
 
 - Security issues: see [SECURITY.md](https://github.com/Vexinter-AI/vexinter/blob/public-release/SECURITY.md).
 - Questions: `support@vexinter.com`.
+- Product feedback or bug reports: [vexinter.com/feedback](https://vexinter.com/feedback).
