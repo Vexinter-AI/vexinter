@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 import logging
 
 from .core.conditions import (
+    ConditionError,
     EvalContext,
     snapshot_key,
     substitute_refs,
@@ -20,6 +21,7 @@ from .core.runtime import LocalRuntime
 from .core.statemachine import ExecutionState, state_from_verdict
 from .core.store import EventQuery
 from .core.taskrun import TaskRun
+from .core.templates import ConditionTemplateError
 from .core.tools import CallContext, OperationRequest
 from .identity.service import Principal
 
@@ -55,19 +57,37 @@ class ToolNamespace:
 class Task:
     """Supervised task context with FinOps support."""
 
-    def __init__(self, rt: LocalRuntime, *, agent, objective, condition,
-                 input=None, snapshot=None, principal=None, budget=None):
+    def __init__(self, rt: LocalRuntime, *, agent, objective, condition=None,
+                 input=None, snapshot=None, principal=None, budget=None,
+                 condition_template=None):
         self._rt = rt
         self.principal = principal
         self.agent = principal.agent_id if principal else agent
         self.objective = objective
+        # Exactly one of `condition` or `condition_template` is resolved
+        # into the concrete DSL on __enter__ (agents constrained to
+        # operator templates must use the latter).
         self.condition, self.input = condition, (input or {})
+        self._condition_template = condition_template
         self.snapshot = snapshot or []
         self.budget = budget
         self._run: TaskRun | None = None
         self._last_verdict = None
 
     def __enter__(self) -> Self:
+        rt = self._rt
+        try:
+            agent_ident = rt.identity.identity(self.agent)
+        except Exception:  # noqa: BLE001 - unenrolled/dev caller: no policy
+            agent_ident = None
+        try:
+            self.condition = rt.condition_templates.effective_condition(
+                agent_ident, self.condition, self._condition_template)
+        except ConditionTemplateError as e:
+            raise ConditionTemplateError(str(e))
+        if self.condition is None:
+            raise ConditionError(
+                "provide 'condition' or 'condition_template'")
         validate_condition(self.condition)
         from .models.budget import Budget
         run = TaskRun(task_id=new_id("task"), execution_id=new_id("exec"),
@@ -83,6 +103,7 @@ class Task:
             type=EventType.TASK_CREATED, task_id=run.task_id,
             execution_id=run.execution_id, agent_id=run.agent_id,
             payload={"objective": run.objective, "condition": run.condition,
+                     "condition_template": self._condition_template,
                      "input": run.input, "instance_id": run.instance_id,
                      "credential_id": run.credential_id,
                      "budget": run.budget.model_dump() if run.budget else None}),
@@ -573,13 +594,19 @@ class Vexinter:
     def messaging(self):
         return self._rt.messaging
 
-    def task(self, *, agent, objective, condition, input=None, snapshot=None,
-             principal=None, credentials=None) -> Task | RemoteTask:
+    @property
+    def condition_templates(self):
+        return self._rt.condition_templates
+
+    def task(self, *, agent, objective, condition=None, input=None,
+             snapshot=None, principal=None, credentials=None,
+             condition_template=None) -> Task | RemoteTask:
         if self._remote is not None:
             from .remote import RemoteTask
             return RemoteTask(self._remote, agent=agent, objective=objective,
                               condition=condition, input=input,
-                              snapshot=snapshot, credentials=credentials)
+                              snapshot=snapshot, credentials=credentials,
+                              condition_template=condition_template)
         return Task(self._rt, agent=agent, objective=objective,
                     condition=condition, input=input, snapshot=snapshot,
-                    principal=principal)
+                    principal=principal, condition_template=condition_template)

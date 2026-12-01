@@ -601,6 +601,101 @@ Before deploying a condition to production:
 
 ---
 
+## Condition templates (operator-approved DSL)
+
+By default an agent submits its own `condition` when it creates a task.
+That is fine when your orchestrator writes the condition, but if you hand
+`POST /v1/tasks` (or the SDK) to an autonomous agent it can declare a
+trivial condition and pass its own verification. **Condition templates**
+close that gap: the operator registers the verification DSL once, and a
+constrained agent can only reference a template — never author free-form
+JSON.
+
+A template is a normal condition that may read runtime values through
+`$ref` into the task's `input`. The operator owns the structure (which
+systems are queried, which fields are asserted); the agent only supplies
+the `input` values the template dereferences.
+
+### Register a template
+
+Admin token required. Templates are event-sourced, so they survive
+restarts and stay in the audit trail.
+
+```bash
+curl -X POST http://localhost:8000/v1/admin/condition-templates \
+     -H "Authorization: Bearer $VEXINTER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "template_id": "invoice-paid",
+       "description": "customer has a paid invoice for this email",
+       "condition": {"op": "count", "system": "billing",
+         "query": {"type": "invoice",
+                   "where": {"email": {"$ref": "input.email"},
+                             "status": "paid"}},
+         "equals": 1}
+     }'
+```
+
+`GET /v1/admin/condition-templates` lists them,
+`GET /v1/admin/condition-templates/{id}` fetches one, and
+`DELETE /v1/admin/condition-templates/{id}` removes it. Locally,
+`vex.condition_templates.register(id, condition, description=...)` does
+the same against the embedded runtime.
+
+### Constrain an agent at enrollment
+
+Two enrollment flags control how an agent may satisfy a task:
+
+- `condition_templates_only: true` — the agent **must** create every task
+  with `condition_template`; a free-form `condition` is rejected with
+  `403`.
+- `allowed_condition_templates: ["invoice-paid", ...]` — an optional
+  allow-list. When set (even without `condition_templates_only`), the
+  agent must use a template **and** it must be one of the listed ids;
+  free-form conditions are rejected too.
+
+```bash
+curl -X POST http://localhost:8000/v1/identity/agents \
+     -H "Authorization: Bearer $VEXINTER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"agent_id": "bot-1",
+          "condition_templates_only": true,
+          "allowed_condition_templates": ["invoice-paid"]}'
+```
+
+### Create a task against a template
+
+The agent passes `condition_template` instead of `condition`, plus the
+`input` values the template reads. Exactly one of the two must be set.
+
+```python
+with vex.task(agent="bot-1", objective="mark invoice paid",
+              condition_template="invoice-paid",
+              input={"email": "ana@example.com"}) as t:
+    t.tools.billing.mark_paid(invoice_id)
+```
+
+The resolved DSL is stored on the task and echoed in the `TASK_CREATED`
+event payload (`condition` holds the concrete condition,
+`condition_template` the template id), so the audit trail records both
+what was asserted and which operator template produced it.
+
+### Scope and limits
+
+- Templates bind **who may author a condition**, not whether the
+  condition is *good*. A weak template still yields weak evidence — pick
+  templates with the same rigor as the [ship
+  checklist](#ship-checklist) above.
+- The policy applies at task creation (HTTP `POST /v1/tasks` and the
+  local/remote SDK `Task`). Sub-task conditions created through
+  delegation are authored by the delegating agent and are **not** yet
+  bound by its template policy — treat multi-agent delegation as a
+  separate trust boundary until that is enforced.
+- Unenrolled/dev callers (`agent` unknown to the identity service) are
+  treated as unrestricted, matching the rest of the fail-open dev mode.
+
+---
+
 ## Guardrails and plan limits
 
 ### Plan feature gates
