@@ -2231,9 +2231,10 @@ def make_app(
             and _p.agent_id not in run.collaborators
         ):
             raise HTTPException(403, "not authorized")
+        sender = _p.agent_id if _p is not None else run.agent_id
         msg = rt.agent_messaging.send_message(
             task_id=task_id,
-            from_agent=run.agent_id,
+            from_agent=sender,
             to_agent=b.to_agent,
             content=b.content,
             message_type=b.message_type,
@@ -2254,7 +2255,8 @@ def make_app(
             and _p.agent_id not in run.collaborators
         ):
             raise HTTPException(403, "not authorized")
-        messages = rt.agent_messaging.get_messages_for_task(run.agent_id, task_id)
+        caller = _p.agent_id if _p is not None else run.agent_id
+        messages = rt.agent_messaging.get_messages_for_task(caller, task_id)
         if unread_only:
             messages = [m for m in messages if m.read_at is None]
         return {
@@ -2284,7 +2286,8 @@ def make_app(
             and _p.agent_id not in run.collaborators
         ):
             raise HTTPException(403, "not authorized")
-        ok = rt.agent_messaging.mark_read(run.agent_id, message_id)
+        caller = _p.agent_id if _p is not None else run.agent_id
+        ok = rt.agent_messaging.mark_read(caller, message_id)
         return {"ok": ok}
 
     @app.post("/v1/tasks/{task_id}/delegation/sequential")
@@ -2365,9 +2368,10 @@ def make_app(
             and _p.agent_id not in run.collaborators
         ):
             raise HTTPException(403, "not authorized")
+        sender = _p.agent_id if _p is not None else run.agent_id
         messages = rt.orchestrator.notify_agents(
             task_id=task_id,
-            from_agent=run.agent_id,
+            from_agent=sender,
             to_agents=b.to_agents,
             content=b.content,
             message_type=b.message_type,
