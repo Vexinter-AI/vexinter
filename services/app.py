@@ -68,6 +68,7 @@ from vexinter.core.statemachine import (
 )
 from vexinter.core.store import EventQuery, InMemoryEventStore
 from vexinter.core.taskrun import TaskRun
+from vexinter.core.templates import ConditionTemplateError
 from vexinter.core.tools import (
     AmbiguousInvocationError,
     AuthorizationError,
@@ -85,7 +86,11 @@ MAX_SKEW_S = 300.0
 class TaskBody(BaseModel):
     agent: str | None = None
     objective: str
-    condition: dict
+    # Exactly one of `condition` (free-form DSL) or `condition_template`
+    # (an operator-registered template id) must be provided. Agents
+    # enrolled with condition_templates_only must use the latter.
+    condition: dict | None = None
+    condition_template: str | None = None
     input: dict = Field(default_factory=dict)
     snapshot: list[dict] = Field(default_factory=list)
     # Idempotent creation: a client retrying after a network cut reuses
@@ -159,6 +164,12 @@ class EnrollBody(BaseModel):
     display_name: str = ""
     allowed_tools: list[str] | None = None
     allowed_recipients: list[str] | None = None
+    # When True the agent must verify tasks against a registered
+    # condition_template instead of authoring free-form conditions.
+    condition_templates_only: bool = False
+    # Optional whitelist of template ids the agent may use; setting it
+    # also forces template-only task creation.
+    allowed_condition_templates: list[str] | None = None
 
 
 class InstanceBody(BaseModel):
@@ -1083,13 +1094,29 @@ def make_app(
     def create_task(b: TaskBody, _p=Depends(principal)):
         if len(b.model_dump_json()) > 262_144:
             raise HTTPException(422, "task payload too large (256 KiB max)")
+        agent = _p.agent_id if _p is not None else b.agent
+        if agent is None:
+            raise HTTPException(400, "agent or credential required")
+
+        # Resolve the verification condition: agents enrolled with a
+        # condition-template policy must reference an operator-registered
+        # template instead of authoring free-form DSL.
+        try:
+            agent_ident = rt.identity.identity(agent)
+        except Exception:  # noqa: BLE001 - unenrolled/dev caller: no policy
+            agent_ident = None
+        try:
+            b.condition = rt.condition_templates.effective_condition(
+                agent_ident, b.condition, b.condition_template)
+        except ConditionTemplateError as e:
+            raise HTTPException(403, str(e))
+        if b.condition is None:
+            raise HTTPException(
+                422, "provide 'condition' or 'condition_template'")
         try:
             validate_condition(b.condition)
         except ConditionError as e:
             raise HTTPException(422, f"invalid condition: {e}")
-        agent = _p.agent_id if _p is not None else b.agent
-        if agent is None:
-            raise HTTPException(400, "agent or credential required")
 
         # Serialized so two concurrent retries of the same
         # idempotency_key cannot both pass the dedup check.
@@ -1204,7 +1231,7 @@ def make_app(
             execution_id=new_id("exec"),
             agent_id=agent,
             objective=b.objective,
-            condition=b.condition,
+            condition=cast(dict, b.condition),
             input=b.input,
             instance_id=_p.instance_id if _p else None,
             credential_id=_p.credential_id if _p else None,
@@ -1219,6 +1246,7 @@ def make_app(
                 payload={
                     "objective": run.objective,
                     "condition": run.condition,
+                    "condition_template": b.condition_template,
                     "input": run.input,
                     "instance_id": run.instance_id,
                     "credential_id": run.credential_id,
@@ -2383,6 +2411,12 @@ def make_app(
                     if b.allowed_recipients is not None
                     else None
                 ),
+                condition_templates_only=b.condition_templates_only,
+                allowed_condition_templates=(
+                    set(b.allowed_condition_templates)
+                    if b.allowed_condition_templates is not None
+                    else None
+                ),
             )
         except IdentityError as e:
             raise HTTPException(422, str(e))
@@ -2391,6 +2425,45 @@ def make_app(
     @app.get("/v1/identity/agents", dependencies=[Depends(require_admin)])
     def list_agents():
         return [a.model_dump(mode="json") for a in rt.identity.list_agents()]
+
+    # === Condition templates (operator-approved verification DSL) ===
+    # Agents enrolled with condition_templates_only (or a non-None
+    # allowed_condition_templates) must verify tasks against one of
+    # these instead of authoring free-form conditions.
+
+    class _ConditionTemplateBody(BaseModel):
+        template_id: str
+        condition: dict
+        description: str = ""
+
+    @app.post("/v1/admin/condition-templates",
+              dependencies=[Depends(require_admin)])
+    def condition_template_register(b: _ConditionTemplateBody):
+        try:
+            return rt.condition_templates.register(
+                b.template_id, b.condition, b.description)
+        except ConditionTemplateError as e:
+            raise HTTPException(422, str(e))
+
+    @app.get("/v1/admin/condition-templates",
+             dependencies=[Depends(require_admin)])
+    def condition_template_list():
+        return {"templates": rt.condition_templates.list()}
+
+    @app.get("/v1/admin/condition-templates/{template_id}",
+             dependencies=[Depends(require_admin)])
+    def condition_template_get(template_id: str):
+        entry = rt.condition_templates.get(template_id)
+        if entry is None:
+            raise HTTPException(404, f"unknown condition template: {template_id}")
+        return entry
+
+    @app.delete("/v1/admin/condition-templates/{template_id}",
+                dependencies=[Depends(require_admin)])
+    def condition_template_delete(template_id: str):
+        if not rt.condition_templates.remove(template_id):
+            raise HTTPException(404, f"unknown condition template: {template_id}")
+        return {"removed": template_id}
 
     # === Tenants (multi-tenancy) ===
 

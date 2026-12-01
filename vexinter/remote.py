@@ -212,9 +212,10 @@ class _ToolNamespace:
 
 
 def _task_create_body(*, agent, objective, condition, input, snapshot,
-                      idempotency_key, budget) -> dict:
-    """POST /v1/tasks payload, including optional idempotency key and
-    per-task budget/guardrail overrides (Budget instance or dict)."""
+                      idempotency_key, budget, condition_template=None) -> dict:
+    """POST /v1/tasks payload, including optional idempotency key,
+    condition-template reference and per-task budget/guardrail overrides
+    (Budget instance or dict)."""
     body = {
         "agent": agent,
         "objective": objective,
@@ -222,6 +223,8 @@ def _task_create_body(*, agent, objective, condition, input, snapshot,
         "input": input,
         "snapshot": snapshot,
     }
+    if condition_template is not None:
+        body["condition_template"] = condition_template
     if idempotency_key:
         body["idempotency_key"] = idempotency_key
     if budget is not None:
@@ -251,6 +254,7 @@ class RemoteTask:
         credentials=None,
         idempotency_key=None,
         budget=None,
+        condition_template=None,
     ):
         self._rt, self.agent = rt, agent
         self.objective, self.condition = objective, condition
@@ -258,6 +262,7 @@ class RemoteTask:
         self._creds = credentials
         self._idempotency_key = idempotency_key
         self._budget = budget
+        self._condition_template = condition_template
         self._task_id: str | None = None
         self._execution_id: str | None = None
         self._last_verdict: VerdictResult | None = None
@@ -271,7 +276,8 @@ class RemoteTask:
                 condition=self.condition, input=self.input,
                 snapshot=self.snapshot,
                 idempotency_key=self._idempotency_key,
-                budget=self._budget),
+                budget=self._budget,
+                condition_template=self._condition_template),
             credentials=self._creds,
         )
         self._task_id, self._execution_id = r["task_id"], r["execution_id"]
@@ -437,7 +443,9 @@ class RemoteRuntime:
         self.close()
 
     def enroll_agent(
-        self, agent_id, *, display_name="", allowed_tools=None, allowed_recipients=None
+        self, agent_id, *, display_name="", allowed_tools=None,
+        allowed_recipients=None, condition_templates_only=False,
+        allowed_condition_templates=None,
     ):
         return self._http.request(
             "POST",
@@ -451,6 +459,12 @@ class RemoteRuntime:
                 "allowed_recipients": (
                     sorted(allowed_recipients)
                     if allowed_recipients is not None
+                    else None
+                ),
+                "condition_templates_only": condition_templates_only,
+                "allowed_condition_templates": (
+                    sorted(allowed_condition_templates)
+                    if allowed_condition_templates is not None
                     else None
                 ),
             },
@@ -714,6 +728,7 @@ class AsyncRemoteTask:
         credentials=None,
         idempotency_key=None,
         budget=None,
+        condition_template=None,
     ):
         self._rt, self.agent = rt, agent
         self.objective, self.condition = objective, condition
@@ -721,6 +736,7 @@ class AsyncRemoteTask:
         self._creds = credentials
         self._idempotency_key = idempotency_key
         self._budget = budget
+        self._condition_template = condition_template
         self._task_id: str | None = None
         self._execution_id: str | None = None
         self._last_verdict: VerdictResult | None = None
@@ -734,7 +750,8 @@ class AsyncRemoteTask:
                 condition=self.condition, input=self.input,
                 snapshot=self.snapshot,
                 idempotency_key=self._idempotency_key,
-                budget=self._budget),
+                budget=self._budget,
+                condition_template=self._condition_template),
             credentials=self._creds,
         )
         self._task_id, self._execution_id = r["task_id"], r["execution_id"]
@@ -910,7 +927,9 @@ class AsyncRemoteRuntime:
 
     # --- Control plane (admin) ---
     async def enroll_agent(
-        self, agent_id, *, display_name="", allowed_tools=None, allowed_recipients=None
+        self, agent_id, *, display_name="", allowed_tools=None,
+        allowed_recipients=None, condition_templates_only=False,
+        allowed_condition_templates=None,
     ):
         return await self._http.request(
             "POST",
@@ -924,6 +943,12 @@ class AsyncRemoteRuntime:
                 "allowed_recipients": (
                     sorted(allowed_recipients)
                     if allowed_recipients is not None
+                    else None
+                ),
+                "condition_templates_only": condition_templates_only,
+                "allowed_condition_templates": (
+                    sorted(allowed_condition_templates)
+                    if allowed_condition_templates is not None
                     else None
                 ),
             },

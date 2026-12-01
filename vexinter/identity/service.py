@@ -58,6 +58,13 @@ class AgentIdentity(BaseModel):
     display_name: str = ""
     allowed_tools: set[str] | None = None
     allowed_recipients: set[str] | None = None
+    # When True the agent may not send a free-form verification
+    # condition: it must reference an operator-registered
+    # condition_template. `allowed_condition_templates` optionally
+    # whitelists which templates it may use (non-None implies
+    # templates-only as well).
+    condition_templates_only: bool = False
+    allowed_condition_templates: set[str] | None = None
 
 
 class AgentInstance(BaseModel):
@@ -118,6 +125,8 @@ class IdentityService:
         display_name: str = "",
         allowed_tools: set[str] | None = None,
         allowed_recipients: set[str] | None = None,
+        condition_templates_only: bool = False,
+        allowed_condition_templates: set[str] | None = None,
     ) -> AgentIdentity:
         if agent_id in self._agents:
             raise IdentityError(f"agent already registered: {agent_id}")
@@ -126,6 +135,8 @@ class IdentityService:
             display_name=display_name,
             allowed_tools=allowed_tools,
             allowed_recipients=allowed_recipients,
+            condition_templates_only=condition_templates_only,
+            allowed_condition_templates=allowed_condition_templates,
         )
         self._agents[agent_id] = a
         self._log(
@@ -139,6 +150,12 @@ class IdentityService:
                 "allowed_recipients": (
                     sorted(allowed_recipients)
                     if allowed_recipients is not None
+                    else None
+                ),
+                "condition_templates_only": condition_templates_only,
+                "allowed_condition_templates": (
+                    sorted(allowed_condition_templates)
+                    if allowed_condition_templates is not None
                     else None
                 ),
             },
@@ -389,6 +406,13 @@ class IdentityService:
                     allowed_recipients=(
                         set(p["allowed_recipients"])
                         if p.get("allowed_recipients") is not None
+                        else None
+                    ),
+                    condition_templates_only=bool(
+                        p.get("condition_templates_only", False)),
+                    allowed_condition_templates=(
+                        set(p["allowed_condition_templates"])
+                        if p.get("allowed_condition_templates") is not None
                         else None
                     ),
                 )

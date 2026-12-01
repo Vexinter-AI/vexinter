@@ -26,6 +26,7 @@ from .redteam import RedTeamEngine
 from .statemachine import ExecutionTracker
 from .store import InMemoryEventStore
 from .taskrun import TaskRun
+from .templates import ConditionTemplateService
 from .tools import Intermediary, SourceRouter, StaticAuthorizer
 from .verifier import Verifier
 
@@ -78,6 +79,9 @@ class LocalRuntime:
         memory_decay = MemoryDecay()
         self.memory = MemoryService(self.store, lesson_extractor=lesson_extractor,
                                      memory_index=memory_index, memory_decay=memory_decay)
+        # Operator-approved verification condition templates: agents
+        # flagged at enrollment may only verify against these.
+        self.condition_templates = ConditionTemplateService(self.store)
         # Multi-agent Orchestration (Phase 7)
         self.subtasks = SubTaskManager(self.store, self._create_task_run)
         self.agent_messaging = AgentMessaging(self.store)
