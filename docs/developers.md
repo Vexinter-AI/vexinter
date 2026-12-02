@@ -497,21 +497,21 @@ differs from before".
 ### Handling inconclusive verdicts
 
 `inconclusive` is not a failure and not a pass: the verifier could
-not determine the outcome. Three causes produce it — weak consistency
+not determine the outcome. Three causes produce it: weak consistency
 (`reason: "consistency"`: the source answered but not strongly
 enough), claimed data (`reason: "not_independent"`: the agent's own
 narrative was the only evidence), and unbound references. Each has a
 different correct response, and "just retry" or "give up after N"
 are both wrong defaults. The playbook below maps cause to action.
 
-**What the platform already does — do not rebuild it.**
+**What the platform already does: do not rebuild it.**
 
 - The service schedules a follow-up re-verification automatically
   whenever a verdict is `inconclusive` or `followup_required`
   (`followup_delay_s`, 30 s by default; the reference scheduler makes
   up to 3 attempts before handing the case to the recovery engine).
 - `within_window` converts *known-lagging* sources into provisional
-  `met` verdicts with a scheduled re-check — the right tool when the
+  `met` verdicts with a scheduled re-check, the right tool when the
   system settles on its own.
 - The recovery engine re-verifies before acting and applies the
   operation-class policy: `READ` retries/re-verifies up to 2 times,
@@ -521,16 +521,16 @@ are both wrong defaults. The playbook below maps cause to action.
   cases escalate to the human decision queue, which re-verifies
   state before executing anything.
 
-**Pattern 1 — let the platform re-verify (preferred).** If the
+**Pattern 1: let the platform re-verify (preferred).** If the
 inconclusive cause is consistency, wrap the leaf in `within_window`
 or simply let the scheduled follow-up run. Do not poll from the
 agent: verification is server-side and does not consume the agent's
 tool-call budget.
 
-**Pattern 2 — bounded backoff when you must re-issue work.** When
+**Pattern 2: bounded backoff when you must re-issue work.** When
 `inconclusive` means the *operation itself* must be retried (a tool
 call timed out, the source was briefly unreachable), retry with
-exponential backoff and a hard cap — and always reuse the **same
+exponential backoff and a hard cap, and always reuse the **same
 idempotency key**:
 
 ```python
@@ -540,7 +540,7 @@ def call_with_backoff(make_call, max_attempts=4):
     """Re-issues an operation while outcomes stay inconclusive.
 
     Delays: attempt 2 waits 1s, attempt 3 waits 2s, attempt 4 waits
-    4s — delay = 2**(attempt-1) seconds, capped by max_attempts.
+    4s: delay = 2**(attempt-1) seconds, capped by max_attempts.
     """
     for attempt in range(1, max_attempts + 1):
         result = make_call()          # always passes the same
@@ -549,7 +549,7 @@ def call_with_backoff(make_call, max_attempts=4):
             return result
         if attempt < max_attempts:
             time.sleep(2 ** (attempt - 1))
-    raise RuntimeError("still inconclusive — escalate, do not loosen")
+    raise RuntimeError("still inconclusive: escalate, do not loosen")
 ```
 
 Idempotency interaction: the key deduplicates *task creation* and
@@ -557,20 +557,20 @@ adapter-level retries. Reusing it across backoff attempts means a
 retried call returns the same logical operation instead of creating
 parallel work; minting a fresh key per attempt defeats
 deduplication and turns one intended write into several distinct
-ones — exactly the duplicate-effect failure that verification
+ones, exactly the duplicate-effect failure that verification
 exists to catch. The recovery engine follows the same rule: its
 automatic retries reuse the original invocation's key, and for
 non-idempotent writes it only retries after an independent read
 proves no effect occurred.
 
-**Pattern 3 — escalate, don't loosen.** If the backoff budget
+**Pattern 3: escalate, don't loosen.** If the backoff budget
 exhausts, stop. The run moves to recovery and human review with the
 evidence attached. Widening `within_window` indefinitely or deleting
 the failing clause converts uncertainty into a false pass: a
 `not_met` you caused is recoverable, a `met` you manufactured is
 not.
 
-**Guardrail interaction — read before writing retry loops.** Backoff
+**Guardrail interaction: read before writing retry loops.** Backoff
 exists partly because the budget guardrails will stop you otherwise.
 Repeated calls that return the same outcome produce no new outcome,
 and `no_progress_window` (default 8 calls) or `loop_threshold`
@@ -579,7 +579,7 @@ and `no_progress_window` (default 8 calls) or `loop_threshold`
 no-progress pattern. Two consequences:
 
 - Space retries far enough apart that each attempt is a deliberate
-  decision, not a hot loop — and keep total attempts inside
+  decision, not a hot loop, and keep total attempts inside
   `max_steps` and `deadline_s`.
 - Prefer the platform's scheduled follow-up over agent-side polling:
   service-side re-verification does not burn the agent's tool-call
@@ -608,7 +608,7 @@ That is fine when your orchestrator writes the condition, but if you hand
 `POST /v1/tasks` (or the SDK) to an autonomous agent it can declare a
 trivial condition and pass its own verification. **Condition templates**
 close that gap: the operator registers the verification DSL once, and a
-constrained agent can only reference a template — never author free-form
+constrained agent can only reference a template, never author free-form
 JSON.
 
 A template is a normal condition that may read runtime values through
@@ -646,10 +646,10 @@ the same against the embedded runtime.
 
 Two enrollment flags control how an agent may satisfy a task:
 
-- `condition_templates_only: true` — the agent **must** create every task
+- `condition_templates_only: true`: the agent **must** create every task
   with `condition_template`; a free-form `condition` is rejected with
   `403`.
-- `allowed_condition_templates: ["invoice-paid", ...]` — an optional
+- `allowed_condition_templates: ["invoice-paid", ...]`: an optional
   allow-list. When set (even without `condition_templates_only`), the
   agent must use a template **and** it must be one of the listed ids;
   free-form conditions are rejected too.
@@ -683,13 +683,13 @@ what was asserted and which operator template produced it.
 ### Scope and limits
 
 - Templates bind **who may author a condition**, not whether the
-  condition is *good*. A weak template still yields weak evidence — pick
+  condition is *good*. A weak template still yields weak evidence. Pick
   templates with the same rigor as the [ship
   checklist](#ship-checklist) above.
 - The policy applies at task creation (HTTP `POST /v1/tasks` and the
   local/remote SDK `Task`). Sub-task conditions created through
   delegation are authored by the delegating agent and are **not** yet
-  bound by its template policy — treat multi-agent delegation as a
+  bound by its template policy. Treat multi-agent delegation as a
   separate trust boundary until that is enforced.
 - Unenrolled/dev callers (`agent` unknown to the identity service) are
   treated as unrestricted, matching the rest of the fail-open dev mode.

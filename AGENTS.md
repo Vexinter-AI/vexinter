@@ -15,8 +15,8 @@
 ## CI parity
 
 - CI installs with `pip install -e ".[dev,server]" -c constraints.txt`.
-  The local `.venv` MUST be kept in sync with `constraints.txt` —
-  never install dev tools unpinned. After changing `constraints.txt`,
+  The local `.venv` MUST be kept in sync with `constraints.txt`.
+  Never install dev tools unpinned. After changing `constraints.txt`,
   run `.venv/bin/pip install -e ".[dev,server]" -c constraints.txt`
   before verifying. Verify with the exact CI commands: `ruff check .`,
   `mypy vexinter services`, `pytest`.
