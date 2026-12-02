@@ -1,4 +1,4 @@
-# Production architecture and responsibility
+# Production & Responsability
 
 Every trust boundary in a Vexinter deployment, in one place: what the
 system protects cryptographically, and what your infrastructure must
@@ -169,7 +169,7 @@ over `env_file`; a single-host `.env` is acceptable for development.
   and the per-tenant daily execution quota are held in memory, not in
   the event store. Replicating the API across N workers lets one
   execution's tool calls spread over N independent trackers, so each
-  worker enforces only the fraction it sees — thresholds and quotas
+  worker enforces only the fraction it sees, so thresholds and quotas
   are effectively multiplied by N. For strict enforcement run a single
   API replica or route a given execution/tenant to one node; true
   multi-worker accounting needs a store-backed budget ledger.

@@ -109,7 +109,7 @@ See `TERMS-OF-SERVICE.md` for the full plan table and the
 ### Right to erasure
 
 <div class="callout">
-<strong>Legal review required — read before relying on this
+<strong>Legal review required: read before relying on this
 endpoint.</strong> The erasure endpoint performs cryptographic
 destruction exactly as specified below, but whether retaining
 encrypted residue satisfies an erasure request is a <em>legal</em>
@@ -209,5 +209,5 @@ Transport, durability, scaling and secrets-placement requirements are
 consolidated in **Production architecture and responsibility**
 (Deployment tab). TLS termination, the single-scheduler rule,
 Postgres persistence, multi-node messaging constraints and secret
-handling each appear there as explicit matrix rows — that document is
+handling each appear there as explicit matrix rows; that document is
 the canonical checklist for production self-hosted deployments.

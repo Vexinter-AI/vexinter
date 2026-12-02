@@ -1014,7 +1014,7 @@ def test_collaborators_and_closure_survive_a_restart():
 
 def test_collaborator_message_attributes_the_real_sender():
     """A collaborator acting on the owner's task must be recorded as the
-    sender — not the task owner — in both message events."""
+    sender, not the task owner, in both message events."""
     app = _app(adapters=[CrmSystem(), BillingSystem()])
     va, _, _ = _agent(app)
     vb = _other_agent(app, "b")

@@ -1,6 +1,6 @@
-# Terms of Service: Vexinter
+# Terms of Service
 
-**Version:** 1.0 | **Effective date:** November 30, 2026
+**Version:** 1.0 | **Effective date:** December 1, 2026
 
 ---
 
