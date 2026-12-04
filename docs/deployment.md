@@ -59,6 +59,16 @@ the database itself: `VEXINTER_LICENSE_TOKEN`, database credentials,
 and any master keys belong in your secret manager or KMS, not in
 tables the service can read.
 
+The same rule applies to the on-disk key stores. `VEXINTER_KEYRING_DIR`
+and `VEXINTER_GDPR_INDEX_PATH` both hold key material: the keyring
+holds per-execution content keys, and the GDPR index file holds the
+per-person keys that seal person-to-execution links in the event log.
+Back up neither. A restored keyring or index file resurrects keys that
+erasure destroyed, silently defeating crypto-shredding. If you must
+copy them for failover, copy them only to an encrypted, access-
+controlled location with the same retention policy as the live keys,
+and re-destroy person keys after any restore that predates an erasure.
+
 ## Keys, credentials and rotation
 
 If a long-term private key is compromised, every message ever

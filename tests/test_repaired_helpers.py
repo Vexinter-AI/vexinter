@@ -379,8 +379,11 @@ def test_gdpr_person_index_and_requests_rebuild_from_log(tmp_path):
     svc = GDPRErasureService(store, index, erasure_log_path=tmp_path / "l.jsonl")
     req = svc.request_erasure("p1", requested_by="dpo", reason="art17")
 
-    # Fresh instances on the same store = another worker after restart
-    index2 = PersonIndex(store=store)
+    # Fresh instances on the same store + shared index file = another
+    # worker after restart. The encrypted index events need the
+    # persisted person keys, which live in the index file.
+    idx_path = tmp_path / "idx.json"
+    index2 = PersonIndex(store=store, index_path=idx_path)
     assert index2.get_executions_for_person("p1") == {"exec_1", "exec_2"}
     assert index2.get_executions_for_person("p2") == {"exec_9"}
     assert index2.get_person_data("p1").task_ids == {"t1"}
@@ -393,6 +396,56 @@ def test_gdpr_person_index_and_requests_rebuild_from_log(tmp_path):
 
     # Removal propagates through the log too
     index2.remove_person("p2")
-    index3 = PersonIndex(store=store)
+    index3 = PersonIndex(store=store, index_path=idx_path)
     assert index3.get_person_data("p2") is None
     assert index3.get_executions_for_person("p1") == {"exec_1", "exec_2"}
+
+
+def test_gdpr_index_events_carry_no_plaintext_identity(tmp_path):
+    """gdpr_person_index / gdpr_erasure_request events must never store
+    raw person_id or execution ids: they carry an opaque ref + AES-GCM
+    blob, and erasure makes them permanently undecryptable."""
+    store = InMemoryEventStore()
+    idx_path = tmp_path / "idx.json"
+    index = PersonIndex(store=store, index_path=idx_path)
+    index.associate_person("alice@example.com", "exec_secret_1",
+                           task_id="task_secret")
+
+    svc = GDPRErasureService(store, index,
+                             erasure_log_path=tmp_path / "l.jsonl")
+    req = svc.request_erasure("alice@example.com",
+                              requested_by="dpo", reason="art17")
+
+    raw = [e.payload for e in store.query(EventQuery(
+        types={EventType.SYSTEM_CHECKPOINT}))
+        if (e.payload or {}).get("event") in
+        ("gdpr_person_index", "gdpr_erasure_request")]
+    assert raw, "expected gdpr events in the log"
+    blob = json.dumps(raw)
+    for secret in ("alice@example.com", "exec_secret_1", "task_secret"):
+        assert secret not in blob
+    # Encrypted associate events carry ref + enc, never plaintext fields.
+    assoc = [p for p in raw if p.get("op") == "associate"]
+    assert assoc and all("enc" in p and "ref" in p for p in assoc)
+
+    # Erasure destroys the key: a fresh index on the same store+file can
+    # no longer recover the person<->execution link from the log.
+    index.remove_person("alice@example.com")
+    index2 = PersonIndex(store=store, index_path=idx_path)
+    assert index2.get_person_data("alice@example.com") is None
+    assert index2.get_executions_for_person(
+        "alice@example.com") == set()
+
+    # The erasure-request log also loses the identity: the final
+    # COMPLETED record restores as a tombstone (erased:<ref>).
+    svc2 = GDPRErasureService(store, index2)
+    restored = svc2.get_request(req.request_id)
+    assert restored is not None
+    # Safe fields survive as erasure proof; identity does not.
+    assert restored.status.value == "pending"
+    assert restored.person_id.startswith("erased:")
+    assert restored.verification_token is None
+
+    # And the JSONL audit file carries the same split format.
+    lines = (tmp_path / "l.jsonl").read_text().strip().splitlines()
+    assert all("alice@example.com" not in ln for ln in lines)

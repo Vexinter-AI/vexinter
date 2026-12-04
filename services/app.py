@@ -1838,9 +1838,17 @@ def make_app(
         auto_index_person_from_events,
     )
 
+    _gdpr_index_path = os.environ.get("VEXINTER_GDPR_INDEX_PATH")
+    if not _gdpr_index_path:
+        logging.getLogger(__name__).warning(
+            "VEXINTER_GDPR_INDEX_PATH is not set: person-index and "
+            "erasure-request events are encrypted but their keys are "
+            "per-process, so the index cannot be rebuilt after a "
+            "restart. Set VEXINTER_GDPR_INDEX_PATH (shared across "
+            "workers) for a durable GDPR index.")
     _gdpr_index = PersonIndex(
         store=rt.store,
-        index_path=os.environ.get("VEXINTER_GDPR_INDEX_PATH") or None)
+        index_path=_gdpr_index_path or None)
     _gdpr = GDPRErasureService(
         rt.store, _gdpr_index,
         erasure_log_path=os.environ.get("VEXINTER_GDPR_LOG_PATH") or None,
