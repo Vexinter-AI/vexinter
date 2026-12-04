@@ -513,4 +513,4 @@ Vexinter/
 
 ---
 
-_v0.6.1, November 2026_
+_v0.6.3, December 2026_
