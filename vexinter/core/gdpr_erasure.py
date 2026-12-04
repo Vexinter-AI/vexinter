@@ -7,16 +7,19 @@ with a person (data subject) while keeping event-chain integrity
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, Field
 
 from .crypto import canonical_json
@@ -93,6 +96,14 @@ class PersonIndex:
         self._index_path = Path(index_path) if index_path else None
         self._entries: dict[str, PersonIndexEntry] = {}
         self._execution_to_person: dict[str, str] = {}  # execution_id -> person_id
+        # Per-person AES keys + HMAC secret for log-event encryption.
+        # They live in the index file (the mutable deletable store):
+        # erasure deletes the person's key, so the person<->execution
+        # links recorded in the append-only log become unreadable.
+        # Without a persistent index_path they are per-process and
+        # encrypted events cannot be replayed after a restart.
+        self._person_keys: dict[str, bytes] = {}
+        self._ref_secret: bytes | None = None
         self._load_index()
         self._rebuild_from_log()
 
@@ -113,9 +124,22 @@ class PersonIndex:
         if len(evs) >= self._INDEX_RESTORE_LIMIT:
             _log.warning("person-index rebuild hit the %d event limit",
                          self._INDEX_RESTORE_LIMIT)
+        skipped = 0
         for e in evs:
             p = e.payload or {}
             pid = p.get("person_id")
+            src = p
+            # Encrypted events (post-fix): {ref, enc}. Legacy plaintext
+            # events carry person_id + fields at top level.
+            if p.get("enc") and p.get("ref"):
+                inner = self._open(p["ref"], p["enc"])
+                if inner is None:
+                    # Erased person (key destroyed) or lost keyring:
+                    # the link stays unreadable, which is the point.
+                    skipped += 1
+                    continue
+                src = inner
+                pid = inner.get("person_id")
             if not pid:
                 continue
             if p.get("op") == "remove":
@@ -127,23 +151,26 @@ class PersonIndex:
             entry = self._entries.setdefault(pid, PersonIndexEntry(
                 person_id=pid,
                 first_seen=e.ts, last_seen=e.ts))
-            ex = p.get("execution_id") or ""
+            ex = src.get("execution_id") or ""
             if ex:
                 entry.execution_ids.add(ex)
                 self._execution_to_person[ex] = pid
             for k, attr in (("task_id", "task_ids"),
                             ("agent_id", "agent_ids"),
                             ("credential_id", "credential_ids")):
-                v = p.get(k)
+                v = src.get(k)
                 if v:
                     getattr(entry, attr).add(v)
-            for c in p.get("categories") or []:
+            for c in src.get("categories") or []:
                 try:
                     entry.data_categories.add(DataCategory(c))
                 except ValueError:
                     continue
             if e.ts:
                 entry.last_seen = e.ts
+        if skipped:
+            _log.info("person-index rebuild skipped %d undecryptable "
+                      "events (erased persons or missing keys)", skipped)
         if evs:
             self._save_index()
 
@@ -196,6 +223,13 @@ class PersonIndex:
                 self._execution_to_person = dict(
                     data.get("execution_to_person", {})
                 )
+                self._person_keys = {
+                    ref: base64.b64decode(k)
+                    for ref, k in (data.get("person_keys") or {}).items()
+                }
+                secret = data.get("ref_secret")
+                if secret:
+                    self._ref_secret = base64.b64decode(secret)
             except Exception as e:  # noqa: BLE001 - error boundary: converted to result/log
                 # WARNING, not debug: a corrupt index makes erasure
                 # silently report "no data" while PII remains in the log.
@@ -214,6 +248,14 @@ class PersonIndex:
                         for pid, e in self._entries.items()
                     },
                     "execution_to_person": self._execution_to_person,
+                    "person_keys": {
+                        ref: base64.b64encode(k).decode()
+                        for ref, k in self._person_keys.items()
+                    },
+                    "ref_secret": (
+                        base64.b64encode(self._ref_secret).decode()
+                        if self._ref_secret else None
+                    ),
                 }
                 self._index_path.write_text(
                     json.dumps(payload, indent=2), encoding="utf-8"
@@ -222,6 +264,67 @@ class PersonIndex:
                 _log.warning(
                     "could not save GDPR index to %s: %s", self._index_path, e
                 )
+
+    # === Per-person encryption for log events ===
+    # Index/request events never carry raw person_id: they carry an
+    # opaque HMAC ref plus an AES-256-GCM blob under a per-person key.
+    # Erasure deletes the key from this (mutable) store, so every
+    # historical link in the append-only log turns into ciphertext
+    # nobody can open, while the hash chain stays intact.
+
+    def _ensure_ref_secret(self) -> bytes:
+        if self._ref_secret is None:
+            self._ref_secret = os.urandom(32)
+        return self._ref_secret
+
+    def person_ref(self, person_id: str) -> str:
+        """Opaque, non-reversible handle for log events and files."""
+        return hmac.new(
+            self._ensure_ref_secret(),
+            f"vexinter-gdpr-person-v1:{person_id}".encode(),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
+    def _key_for(self, ref: str, create: bool) -> bytes | None:
+        k = self._person_keys.get(ref)
+        if k is None and create:
+            k = self._person_keys[ref] = os.urandom(32)
+        return k
+
+    def ensure_person_key(self, person_id: str) -> None:
+        """Creates the person's key if missing (erasure requests need
+        it before any association exists)."""
+        self._key_for(self.person_ref(person_id), create=True)
+
+    def _seal(self, ref: str, payload: dict, create: bool) -> str | None:
+        key = self._key_for(ref, create)
+        if key is None:
+            return None
+        nonce = os.urandom(12)
+        ct = AESGCM(key).encrypt(
+            nonce, canonical_json(payload).encode(), ref.encode())
+        return base64.b64encode(nonce + ct).decode()
+
+    def _open(self, ref: str, enc: str) -> dict | None:
+        key = self._person_keys.get(ref)
+        if key is None:
+            return None
+        try:
+            raw = base64.b64decode(enc)
+            pt = AESGCM(key).decrypt(raw[:12], raw[12:], ref.encode())
+            return json.loads(pt)
+        except Exception:  # noqa: BLE001 - undecryptable = erased/lost key
+            return None
+
+    # Public helpers for GDPRErasureService request logging. seal/open
+    # never create keys: post-erasure calls must not resurrect them.
+    def seal_person(self, person_id: str, payload: dict) -> str | None:
+        return self._seal(self.person_ref(person_id), payload, create=False)
+
+    def open_person(self, ref: str | None, enc: str | None) -> dict | None:
+        if not ref or not enc:
+            return None
+        return self._open(ref, enc)
 
     def associate_person(
         self,
@@ -251,14 +354,21 @@ class PersonIndex:
 
         self._execution_to_person[execution_id] = person_id
         self._save_index()
-        self._emit_index_event("associate", person_id=person_id,
-                               execution_id=execution_id, task_id=task_id,
-                               agent_id=agent_id, credential_id=credential_id,
-                               categories=categories)
+        ref = self.person_ref(person_id)
+        enc = self._seal(ref, {
+            "person_id": person_id,
+            "execution_id": execution_id,
+            "task_id": task_id,
+            "agent_id": agent_id,
+            "credential_id": credential_id,
+            "categories": [c.value for c in categories] if categories else [],
+        }, create=True)
+        self._emit_index_event("associate", ref=ref, enc=enc)
 
     def _emit_index_event(self, op: str, **fields) -> None:
         """Appends a gdpr_person_index event so other workers rebuild the
-        same index after restart (the JSON file is only a local cache)."""
+        same index after restart (the JSON file is only a local cache).
+        Payloads carry an opaque ref + ciphertext, never raw person_id."""
         if self._store is None:
             return
         try:
@@ -279,13 +389,19 @@ class PersonIndex:
         return entry.execution_ids if entry else set()
 
     def remove_person(self, person_id: str) -> PersonIndexEntry | None:
-        """Removes a person from the index (after erasure completes)."""
+        """Removes a person from the index (after erasure completes).
+        Destroys the person's encryption key FIRST: every index event
+        ever written for them turns into unreadable ciphertext, which
+        is what actually severs the person<->execution link in the
+        append-only log."""
         entry = self._entries.pop(person_id, None)
         if entry:
             for exec_id in entry.execution_ids:
                 self._execution_to_person.pop(exec_id, None)
+            ref = self.person_ref(person_id)
+            self._person_keys.pop(ref, None)
             self._save_index()
-            self._emit_index_event("remove", person_id=person_id)
+            self._emit_index_event("remove", ref=ref)
         return entry
 
     def list_persons(self) -> list[str]:
@@ -367,16 +483,61 @@ class GDPRErasureService:
             _log.warning("erasure-request restore hit the %d event limit",
                          self._REQUESTS_RESTORE_LIMIT)
         for ev in evs:
-            raw = (ev.payload or {}).get("request")
-            if not isinstance(raw, dict):
-                continue
-            try:
-                req = ErasureRequest.model_validate(raw)
-            except Exception as exc:  # noqa: BLE001 - skip malformed rows
-                _log.debug("skipping malformed erasure-request event: %s",
-                           exc)
-                continue
+            raw = ev.payload or {}
+            inner = raw.get("request")
+            req: ErasureRequest | None
+            if isinstance(inner, dict):
+                # Legacy plaintext format: {request: <full model_dump>}.
+                try:
+                    req = ErasureRequest.model_validate(inner)
+                except Exception as exc:  # noqa: BLE001 - skip malformed rows
+                    _log.debug("skipping malformed erasure-request event: %s",
+                               exc)
+                    continue
+            else:
+                req = self._restore_request_v2(raw)
+                if req is None:
+                    continue
             self._requests[req.request_id] = req
+
+    def _restore_request_v2(self, payload: dict) -> ErasureRequest | None:
+        """Rebuilds an ErasureRequest from the split safe+enc format.
+        When the person's key is gone (erasure completed) the sealed
+        fields stay unreadable and the request restores as a tombstone:
+        status and timestamps survive as erasure proof, identity does
+        not."""
+        try:
+            inner = self._person_index.open_person(
+                payload.get("person_ref"), payload.get("enc")) or {}
+            cats = [
+                DataCategory(c) for c in payload.get("categories") or []
+                if c in {x.value for x in DataCategory}
+            ]
+            ref = payload.get("person_ref") or "unknown"
+            return ErasureRequest(
+                request_id=payload["request_id"],
+                person_id=inner.get("person_id") or f"erased:{ref}",
+                requested_by=payload.get("requested_by") or "unknown",
+                reason=inner.get("reason") or "",
+                categories=cats or [DataCategory.ALL],
+                status=ErasureStatus(payload.get("status") or "pending"),
+                created_at=datetime.fromisoformat(
+                    payload.get("created_at") or datetime.now(UTC).isoformat()),
+                completed_at=(
+                    datetime.fromisoformat(payload["completed_at"])
+                    if payload.get("completed_at") else None
+                ),
+                verified_by=payload.get("verified_by"),
+                verification_token=inner.get("verification_token"),
+                affected_executions=inner.get("affected_executions") or [],
+                affected_events=payload.get("affected_events") or 0,
+                crypto_erased_executions=(
+                    payload.get("crypto_erased_executions") or 0),
+                error_message=inner.get("error_message"),
+            )
+        except Exception as exc:  # noqa: BLE001 - skip malformed rows
+            _log.debug("skipping malformed erasure-request event: %s", exc)
+            return None
 
     def request_erasure(
         self,
@@ -395,6 +556,9 @@ class GDPRErasureService:
         request.verification_token = self._generate_verification_token(
             request.request_id
         )
+        # The key must exist before the first log write or the request
+        # payload cannot be sealed for later restore.
+        self._person_index.ensure_person_key(person_id)
         self._requests[request.request_id] = request
         self._log_request(request)
         return request
@@ -584,21 +748,48 @@ class GDPRErasureService:
         return secrets.token_urlsafe(32)
 
     def _log_request(self, request: ErasureRequest) -> None:
-        """Logs the request to the audit log."""
+        """Logs the request to the audit log and JSONL file.
+
+        The log never carries raw person_id or the verification token:
+        identifiers go into an AES-256-GCM blob sealed under the
+        person's index key, which erasure destroys. Safe fields
+        (status, timestamps, counts, requester) stay readable so the
+        log still proves an erasure happened without identifying whom."""
+        ref = self._person_index.person_ref(request.person_id)
+        enc = self._person_index.seal_person(request.person_id, {
+            "person_id": request.person_id,
+            "reason": request.reason,
+            "verification_token": request.verification_token,
+            "affected_executions": request.affected_executions,
+            "error_message": request.error_message,
+        })
+        record = {
+            "request_id": request.request_id,
+            "person_ref": ref,
+            "requested_by": request.requested_by,
+            "status": request.status.value,
+            "created_at": request.created_at.isoformat(),
+            "completed_at": (
+                request.completed_at.isoformat()
+                if request.completed_at else None
+            ),
+            "verified_by": request.verified_by,
+            "categories": [c.value for c in request.categories],
+            "affected_events": request.affected_events,
+            "crypto_erased_executions": request.crypto_erased_executions,
+            "enc": enc,
+        }
         if self._erasure_log_path:
             self._erasure_log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self._erasure_log_path, "a") as f:
-                f.write(json.dumps(request.model_dump(mode="json")) + "\n")
+                f.write(json.dumps(record) + "\n")
 
         # Also to the store
         if self._store:
             self._store.append(
                 EventDraft(
                     type=EventType.SYSTEM_CHECKPOINT,
-                    payload={
-                        "event": "gdpr_erasure_request",
-                        "request": request.model_dump(mode="json"),
-                    },
+                    payload={"event": "gdpr_erasure_request", **record},
                 ),
                 stream="gdpr",
             )

@@ -131,6 +131,25 @@ chain stays verifiable (`store.verify_chain()` still passes).
 admins. Both endpoints are **paid-plan features** (Professional and
 Business); on Community they return 403, matching the pricing page.
 
+The person index and the erasure-request audit log get the same
+treatment: `gdpr_person_index` and `gdpr_erasure_request` events never
+store raw `person_id` or execution ids. They carry an opaque HMAC
+reference plus an AES-256-GCM blob sealed under a per-person key that
+lives in the GDPR index file (`VEXINTER_GDPR_INDEX_PATH`), the mutable
+deletable store. Erasure destroys that key, so every historical
+person-to-execution link in the append-only log turns into ciphertext
+nobody can open, including links written before the erasure. The log
+still proves that erasure events happened (status, timestamps and
+counts stay readable) without identifying whom they concern; completed
+requests restore as `erased:<ref>` tombstones.
+
+**Deployment requirement:** set `VEXINTER_GDPR_INDEX_PATH` on a path
+shared by all workers. It holds the index *and* the per-person keys, so
+treat it like `VEXINTER_KEYRING_DIR`: durable, access-controlled, and
+excluded from backups (a backup of the index file restores the keys
+and defeats erasure). Without it the index works in-memory but cannot
+be rebuilt after a restart.
+
 **Erasure limitations (read before relying on this for compliance):**
 erasure is crypto-shredding, ciphertext stays in the append-only
 log, physical erasure is not guaranteed, and whether encrypted
