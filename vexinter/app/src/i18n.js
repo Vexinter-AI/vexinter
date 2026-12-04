@@ -9,7 +9,7 @@ const en = {
     tokenLabel: 'Admin token', tokenPh: 'Enter your access token…',
     enter: 'Sign in', badToken: 'Invalid or unauthorized token',
     subtitle: 'Control and monitoring platform.', theme: 'Theme',
-    version: 'v0.6.1', status: 'Online', toggleSidebar: 'Menu', sidebar: 'Sidebar' },
+    version: 'v0.6.3', status: 'Online', toggleSidebar: 'Menu', sidebar: 'Sidebar' },
   kpi: { executions: 'Total executions', falseSuccess: 'False successes',
      discrepancies: 'Discrepancies', retriesComp: 'Retries / comp.',
      humanDecisions: 'Human decisions', pendingCases: 'Pending cases',
