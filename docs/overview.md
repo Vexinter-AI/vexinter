@@ -113,6 +113,17 @@ system protects versus what your deployment must secure. Read it
 before provisioning; if a requirement is not in the matrix, it is
 not a deployment responsibility.
 
+Three of them cannot be delegated, whatever else you get right:
+
+| Obligation | Why it is yours |
+| --- | --- |
+| **Encrypt the database volume and its backups** (LUKS, cloud volume encryption, managed-Postgres CMK) | Vexinter encrypts personal fields per record, but event metadata, usage counters and license caches are cleartext at rest; an unencrypted volume or `pg_dump` leaks them |
+| **Terminate TLS in front of the service** | The container does not terminate TLS; without a reverse proxy, credentials and session cookies cross the network in cleartext |
+| **Protect agent private keys and `VEXINTER_ADMIN_TOKEN`** | Signing is verified per call, but a stolen agent private key or admin token forges identity; file permissions, HSM/KMS for high-value keys and a rotation job are deployment duties |
+
+The full matrix, every boundary and its operational detail, lives in
+**Production architecture and responsibility** (Deployment tab).
+
 Two responsibilities sit outside that matrix:
 
 - **Authoring correct conditions.** If a condition is incomplete or
