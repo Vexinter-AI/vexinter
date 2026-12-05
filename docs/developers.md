@@ -219,6 +219,19 @@ claimed success on failures 42% of the time
 
 ## Designing verification conditions
 
+<div class="callout">
+<strong>Question zero, before anything else: does this check read
+the real system, or the agent's own narrative?</strong> Only the
+first can ever produce <code>met</code>. Fields under
+<code>steps</code>, tool reports and anything the agent said about
+its own work are <em>claimed data</em>: the verifier refuses to let
+them prove anything and returns <code>inconclusive</code> /
+<code>not_independent</code> every single time. This is not a style
+preference; it is an absolute, mandatory filter. If a leaf reads
+<code>steps</code>, delete it before you write the rest of the
+condition.
+</div>
+
 A condition is not a test of what the agent *did*. It is a
 declaration of what must be **true in the outside world** when the
 task ends. The verifier does not ask the agent "did you succeed?"; it
@@ -228,7 +241,7 @@ that single idea.
 
 ### The five questions
 
-Before writing a condition, answer these for your task. Each maps to
+Question zero is settled. Now answer these five for your task. Each maps to
 operations in the DSL. The fragments are sketches, not complete JSON:
 they show the *shape* of each check at a glance.
 
@@ -497,12 +510,16 @@ differs from before".
 ### Handling inconclusive verdicts
 
 `inconclusive` is not a failure and not a pass: the verifier could
-not determine the outcome. Three causes produce it: weak consistency
-(`reason: "consistency"`: the source answered but not strongly
-enough), claimed data (`reason: "not_independent"`: the agent's own
-narrative was the only evidence), and unbound references. Each has a
-different correct response, and "just retry" or "give up after N"
-are both wrong defaults. The playbook below maps cause to action.
+not determine the outcome. Match the reason to the prescribed action
+below; "just retry" and "give up after N" are both wrong defaults.
+
+| Verdict reason / symptom | Root cause | Prescribed action |
+| --- | --- | --- |
+| `reason: "consistency"` | The source answered but not strongly enough: lagging replica, eventual consistency | No agent action needed: the service schedules re-verification automatically. For sources that settle on their own, wrap the leaf in `within_window` |
+| `reason: "not_independent"` | The condition reads `steps` or tool/agent-reported fields | Design bug, not runtime: rewrite the leaf to query the system of record (`exists`, `count`, `snapshot_changed`) |
+| Unbound `$ref` | A reference resolves to nothing: no `input.*` and no earlier `as:` binding | Fix the tree: scope the `$ref`, or add the binding leaf (`exists`/`count` with `as`) before the node that uses it |
+| The operation itself must be retried (tool timeout, source unreachable) | Transient infrastructure failure | Bounded exponential backoff, **same idempotency key**, hard cap (code below), then escalate |
+| Backoff exhausted, or identical inconclusive responses piling up | `no_progress_window` / `loop_threshold` are about to abort the execution | Stop. Escalate to the human queue with the evidence attached; never widen `within_window` or delete the failing clause to force a pass |
 
 **What the platform already does: do not rebuild it.**
 
@@ -521,13 +538,7 @@ are both wrong defaults. The playbook below maps cause to action.
   cases escalate to the human decision queue, which re-verifies
   state before executing anything.
 
-**Pattern 1: let the platform re-verify (preferred).** If the
-inconclusive cause is consistency, wrap the leaf in `within_window`
-or simply let the scheduled follow-up run. Do not poll from the
-agent: verification is server-side and does not consume the agent's
-tool-call budget.
-
-**Pattern 2: bounded backoff when you must re-issue work.** When
+**Bounded backoff when you must re-issue work.** When
 `inconclusive` means the *operation itself* must be retried (a tool
 call timed out, the source was briefly unreachable), retry with
 exponential backoff and a hard cap, and always reuse the **same
@@ -563,12 +574,11 @@ automatic retries reuse the original invocation's key, and for
 non-idempotent writes it only retries after an independent read
 proves no effect occurred.
 
-**Pattern 3: escalate, don't loosen.** If the backoff budget
-exhausts, stop. The run moves to recovery and human review with the
-evidence attached. Widening `within_window` indefinitely or deleting
-the failing clause converts uncertainty into a false pass: a
-`not_met` you caused is recoverable, a `met` you manufactured is
-not.
+**Escalate, don't loosen.** If the backoff budget exhausts, stop:
+the run moves to recovery and human review with the evidence
+attached. Widening `within_window` indefinitely or deleting the
+failing clause converts uncertainty into a false pass: a `not_met`
+you caused is recoverable, a `met` you manufactured is not.
 
 **Guardrail interaction: read before writing retry loops.** Backoff
 exists partly because the budget guardrails will stop you otherwise.
