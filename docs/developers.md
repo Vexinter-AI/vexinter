@@ -731,7 +731,9 @@ differs between plans is enforced per operation:
   plan cap, an over-cap configuration fails fast with a clear error.
 - **Keyring**: on Community, `VEXINTER_KEYRING_DIR` falls back to
   in-memory keys with a warning, encrypted data does not survive
-  restarts. Paid plans get the persistent `FileKeyRing`.
+  restarts. Paid plans get the persistent `FileKeyRing`
+  (`vexinter_pro.privacy.FileKeyRing`, part of the `vexinter-pro`
+  package).
 - **GDPR endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`) return 403 on
   Community.
 - Gates resolve from the verified license document on each operation,

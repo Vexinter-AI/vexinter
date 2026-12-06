@@ -63,7 +63,7 @@ console.log("Compliance status:", verdict.status);
 
 ## License
 
-[Vexinter Community License](./LICENSE.txt) (source-available, non-commercial; converts to MIT two years after each version's publication), free for development, evaluation and non-commercial use. Commercial use requires a [Vexinter subscription](https://vexinter.com/#pricing).
+[Vexinter Community License](./LICENSE.txt) source-available, non-commercial; converts to MIT only if the project is abandoned, free for development, evaluation and non-commercial use. Commercial use requires a [Vexinter subscription](https://vexinter.com/#pricing).
 
 ## Links
 

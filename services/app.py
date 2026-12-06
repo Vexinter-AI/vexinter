@@ -547,11 +547,18 @@ def make_app(
 
     keyring_dir = os.environ.get("VEXINTER_KEYRING_DIR")
     if keyring_dir:
-        from vexinter.privacy import FileKeyRing, InMemoryKeyRing, PrivacyStore
+        from vexinter.privacy import InMemoryKeyRing, PrivacyStore
 
         if not isinstance(store, PrivacyStore):
             _limits = _plan_limits(license_client, dev_mode)
             if _limits.persistent_keyring:
+                # FileKeyRing lives in the paid vexinter-pro package.
+                try:
+                    from vexinter_pro.privacy import FileKeyRing
+                except ImportError as e:
+                    raise RuntimeError(
+                        "persistent keyring requires the vexinter-pro "
+                        "package to be installed") from e
                 store = PrivacyStore(store, FileKeyRing(keyring_dir))
             else:
                 logging.getLogger(__name__).warning(

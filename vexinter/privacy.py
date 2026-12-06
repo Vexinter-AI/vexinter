@@ -27,13 +27,10 @@ VEXINTER_KEYRING_DIR in the service).
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import logging
 import os
 import threading
-from datetime import UTC, datetime
-from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -105,96 +102,6 @@ class InMemoryKeyRing:
 
     def is_erased(self, execution_id: str) -> bool:
         return execution_id in self._erased
-
-
-class FileKeyRing:
-    """File key ring: one key per execution, OUTSIDE the store.
-
-    The directory must be on a different volume from the database and
-    must NOT be part of its backups: if a backup keeps both the store
-    and the key, erasure is useless. Destroying a key overwrites the
-    file and deletes it (best effort: a journaled file system or an SSD
-    does not guarantee physical erasure, the real guarantee is
-    cryptographic: once the key is gone the ciphertext is unrecoverable)
-    and leaves a '.erased' marker that prevents creating another key
-    for that execution.
-    """
-
-    def __init__(self, directory) -> None:
-        self._dir = Path(directory)
-        self._dir.mkdir(parents=True, exist_ok=True)
-        self._cache: dict[str, bytes] = {}
-        self._lock = threading.Lock()
-
-    def _base(self, execution_id: str) -> Path:
-        return self._dir / hashlib.sha256(
-            execution_id.encode()).hexdigest()[:40]
-
-    def _key_path(self, execution_id: str) -> Path:
-        return self._base(execution_id).with_suffix(".key")
-
-    def is_erased(self, execution_id: str) -> bool:
-        return self._base(execution_id).with_suffix(".erased").exists()
-
-    def get(self, execution_id: str) -> bytes | None:
-        with self._lock:
-            if execution_id in self._cache:
-                return self._cache[execution_id]
-            if self.is_erased(execution_id):
-                return None
-            p = self._key_path(execution_id)
-            if p.exists():
-                k = p.read_bytes()
-                self._cache[execution_id] = k
-                return k
-            return None
-
-    def get_or_create(self, execution_id: str) -> bytes | None:
-        with self._lock:
-            if self.is_erased(execution_id):
-                return None
-            if execution_id in self._cache:
-                return self._cache[execution_id]
-            p = self._key_path(execution_id)
-            k = os.urandom(32)
-            try:
-                with open(p, "xb") as f:
-                    f.write(k)
-            except FileExistsError:
-                k = p.read_bytes()
-            self._cache[execution_id] = k
-            return k
-
-    def destroy(self, execution_id: str) -> bool:
-        with self._lock:
-            p = self._key_path(execution_id)
-            existed = p.exists()
-            if existed:
-                try:
-                    # O_WRONLY without O_CREAT: if the file vanished
-                    # between exists() and open, we do NOT recreate it -
-                    # a concurrent get_or_create() may have just written
-                    # a fresh key that must not be zeroed.
-                    fd = os.open(p, os.O_WRONLY)
-                    try:
-                        os.write(fd, b"\x00" * 32)
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                finally:
-                    p.unlink(missing_ok=True)
-                try:  # best effort: persist the unlink itself
-                    dfd = os.open(self._dir, os.O_RDONLY)
-                    try:
-                        os.fsync(dfd)
-                    finally:
-                        os.close(dfd)
-                except OSError:
-                    pass
-            self._base(execution_id).with_suffix(".erased").write_text(
-                datetime.now(UTC).isoformat())
-            self._cache.pop(execution_id, None)
-            return existed
 
 
 _ERASED_SCAN_LIMIT = 100_000

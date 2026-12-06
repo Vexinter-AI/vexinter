@@ -26,8 +26,8 @@ useful, and every message is private:
   envelopes; X25519 E2E encrypted messaging interoperable across SDKs.
 - **FastAPI service**: signed data plane + admin control plane, automatic
   PostgreSQL schema migration, rate limiting, circuit breaker, optional Redis.
-- **Web console**: React/Vite SPA served at `/vexinter` with HttpOnly-cookie auth,
-  i18n and theme support.
+- **Web console**: React/Vite SPA served at `/vexinter` with HttpOnly-cookie auth
+  and theme support.
 - **Observability**: Prometheus metrics (`/metrics`), OpenAPI spec
   (`/openapi.json`), health/readiness endpoints.
 - **Multi-tenancy**: tenant records with tiers, agent binding, suspension and
@@ -171,7 +171,8 @@ assert store.verify_chain("task:exec_12345").ok
 
 **Erasure limitations (read before relying on this for compliance):**
 
-- `FileKeyRing.destroy()` overwrites the key file and deletes it, but a
+- The persistent `FileKeyRing` (paid plans, `vexinter-pro` package)
+  overwrites the key file and deletes it on `destroy()`, but a
   journaled filesystem or SSD does not guarantee _physical_ erasure,
   forensic recovery of the raw key bytes cannot be ruled out. For
   high-assurance deployments, keep the key directory on a separate
@@ -385,7 +386,8 @@ starts when the objective is accepted and ends in a terminal state
   differentiate on **features**, enforced per operation: registered
   agents (Community 3, paid unlimited), MCP connectors (1 / 5 /
   unlimited), persistent encrypted memory via
-  `VEXINTER_KEYRING_DIR` (paid plans get `FileKeyRing`, Community gets
+  `VEXINTER_KEYRING_DIR` (paid plans get `FileKeyRing` from the
+  `vexinter-pro` package, Community gets
   volatile in-memory keys), GDPR erasure endpoints (paid only, 403 on
   Community), and the per-task token ceiling. The signed document's
   `max_instances`
@@ -488,7 +490,7 @@ Vexinter/
 ├── examples/               # demos and benchmarks
 ├── .github/workflows/      # CI (ruff+mypy+pytest), publish, sdk-ts release
 ├── Dockerfile / docker-compose.yml / .env.example
-├── LICENSE-COMMUNITY.md   # Source-available license (free → MIT after 2y)
+├── LICENSE-COMMUNITY.md   # Source-available license (non-commercial; MIT only if abandoned)
 ├── TERMS-OF-SERVICE.md     # Commercial terms
 └── SECURITY.md             # Vulnerability reporting policy
 ```
