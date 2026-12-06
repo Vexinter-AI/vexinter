@@ -189,6 +189,8 @@ class ExecutionBudgetTracker:
     _outcome_sigs: list[str] = field(default_factory=list, repr=False)
     _first_seen: dict[str, int] = field(
         default_factory=dict, repr=False)
+    _applied_ops: set[str] = field(
+        default_factory=set, repr=False)
 
     @property
     def elapsed_seconds(self) -> float:
@@ -243,8 +245,6 @@ class ExecutionBudgetTracker:
         Returns:
             True if a loop was detected (threshold reached)
         """
-        import hashlib
-
         current_idx = len(self.metrics)
 
         # Compute current loop signature
@@ -255,7 +255,7 @@ class ExecutionBudgetTracker:
         from ..core.crypto import canonical_json
         args_str = canonical_json(normalized_args)
 
-        loop_id = hashlib.sha256(f"{seq_str}|{args_str}".encode()).hexdigest()
+        loop_id = self._loop_id(seq_str, args_str)
 
         # Add to history
         with self._lock:
@@ -281,6 +281,12 @@ class ExecutionBudgetTracker:
         return False
 
     # ── guardrails: steps, deadline, cycles, no-progress ──────────────────
+
+    @staticmethod
+    def _loop_id(seq_str: str, args_str: str) -> str:
+        import hashlib
+
+        return hashlib.sha256(f"{seq_str}|{args_str}".encode()).hexdigest()
 
     @staticmethod
     def _sig(*parts: str) -> str:
@@ -418,3 +424,88 @@ class ExecutionBudgetTracker:
             ]},
         )
         store.append(draft, stream=f"budget:{self.execution_id}")
+
+    # ── durable ledger: multi-worker state rebuild ─────────────────────
+
+    def ledger_delta(
+        self,
+        tool: str,
+        args_c: str,
+        metric: CostMetric | None,
+        loop_checked: bool,
+        op_id: str,
+    ) -> dict:
+        """Compact, PII-free record of the last call for the durable
+        ledger (budget.track events). Other workers replay these to
+        rebuild guardrail state; only hashes and counters are stored,
+        never raw arguments or result payloads."""
+        rec = self.call_records[-1] if self.call_records else None
+        loop_id = None
+        if loop_checked and metric is not None:
+            seq_str = ", ".join(m.tool for m in self.metrics[-3:]) or "empty"
+            loop_id = self._loop_id(seq_str, args_c)
+        return {
+            "v": 1,
+            "op": op_id,
+            "tool": tool,
+            "args_sig": rec.args_sig if rec else "",
+            "ok": rec.ok if rec else None,
+            "outcome_sig": rec.outcome_sig if rec else None,
+            "loop_id": loop_id,
+            "metric": (
+                {"tool": metric.tool, "model": metric.model,
+                 "tokens": metric.tokens_used,
+                 "cost": str(metric.cost_usd)}
+                if metric is not None else None
+            ),
+            "t0": self.start_time,
+        }
+
+    def mark_ledger_applied(self, op_id: str) -> None:
+        """Marks a ledger op as already folded into this tracker so the
+        next refresh does not double-apply this worker's own delta."""
+        with self._lock:
+            self._applied_ops.add(op_id)
+
+    def refresh_ledger(self, deltas: list[dict]) -> int:
+        """Folds durable ledger payloads not yet applied, in order.
+        Returns how many were newly applied. Safe to call on every
+        invocation: already-seen ops are skipped."""
+        applied = 0
+        with self._lock:
+            for d in deltas:
+                op = d.get("op")
+                if not op or op in self._applied_ops:
+                    continue
+                self._applied_ops.add(op)
+                t0 = d.get("t0")
+                if t0:
+                    self.start_time = min(self.start_time, float(t0))
+                self._replay_delta(d)
+                applied += 1
+        return applied
+
+    def _replay_delta(self, d: dict) -> None:
+        """Rebuilds one call's guardrail state from its ledger payload,
+        mirroring record_attempt/record_result/add_metric/check_loop."""
+        tool = str(d.get("tool") or "")
+        args_sig = str(d.get("args_sig") or "")
+        outcome_sig = d.get("outcome_sig")
+        self.call_records.append(CallRecord(
+            tool=tool, args_sig=args_sig,
+            ok=d.get("ok"), outcome_sig=outcome_sig))
+        self._cycle_elems.append(args_sig)
+        if outcome_sig:
+            full = self._sig(tool, args_sig, str(outcome_sig))
+            idx = len(self._outcome_sigs)
+            self._outcome_sigs.append(full)
+            self._first_seen.setdefault(full, idx)
+        if d.get("loop_id"):
+            self.loop_signatures.append(str(d["loop_id"]))
+        m = d.get("metric")
+        if m:
+            self.metrics.append(CostMetric(
+                tool=str(m.get("tool") or tool),
+                model=m.get("model"),
+                tokens_used=int(m.get("tokens") or 0),
+                cost_usd=Decimal(str(m.get("cost") or "0"))))

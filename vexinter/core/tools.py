@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from ..models.budget import (
     Budget,
     BudgetExceededError,
+    CostMetric,
     ExecutionBudgetTracker,
     ExecutionLimitError,
     LoopViolationError,
@@ -31,6 +33,8 @@ from .policy import (
     PolicyEngine,
 )
 from .store import EventQuery
+
+_log = logging.getLogger(__name__)
 
 try:
     import jsonschema  # type: ignore[import-untyped]
@@ -357,12 +361,24 @@ class Intermediary:
         self, execution_id: str, budget: Budget | None = None
     ) -> ExecutionBudgetTracker:
         with self._trackers_lock:
-            return self._get_or_create_tracker_locked(execution_id, budget)
+            tracker = self._get_or_create_tracker_locked(execution_id, budget)
+        # Durable ledger: fold guardrail state written by other workers
+        # so budget/steps/deadline/loop limits hold across replicas.
+        # Runs outside _trackers_lock: refresh_ledger is idempotent and
+        # serialized by the tracker's own lock.
+        evs = self._store.query(EventQuery(
+            execution_id=execution_id,
+            types={EventType.BUDGET_TRACK},
+            limit=100000,
+        ))
+        tracker.refresh_ledger([e.payload or {} for e in evs])
+        return tracker
 
     def _get_or_create_tracker_locked(
         self, execution_id: str, budget: Budget | None = None
     ) -> ExecutionBudgetTracker:
-        if execution_id not in self._trackers:
+        tracker = self._trackers.get(execution_id)
+        if tracker is None:
             tracker = ExecutionBudgetTracker(
                 execution_id=execution_id,
                 start_time=time.time(),
@@ -387,6 +403,38 @@ class Intermediary:
                 or self._default_no_progress_window)
             self._trackers[execution_id] = tracker
         return self._trackers[execution_id]
+
+    def _record_ledger_delta(
+        self,
+        ctx: CallContext,
+        tracker: ExecutionBudgetTracker,
+        tool: str,
+        args: dict,
+        op_id: str,
+        metric: CostMetric | None,
+        loop_checked: bool,
+    ) -> None:
+        """Appends a budget.track event so other workers can rebuild
+        this execution's guardrail state, then marks the op applied."""
+        try:
+            args_c = canonical_json(args)
+        except Exception:  # noqa: BLE001 - mirrors record_attempt fallback
+            args_c = repr(args)
+        payload = tracker.ledger_delta(
+            tool, args_c, metric,
+            loop_checked=loop_checked, op_id=op_id)
+        self._store.append(
+            EventDraft(
+                type=EventType.BUDGET_TRACK,
+                task_id=ctx.task_id,
+                execution_id=ctx.execution_id,
+                agent_id=ctx.agent_id,
+                operation_id=op_id,
+                payload=payload,
+            ),
+            stream=ctx.stream,
+        )
+        tracker.mark_ledger_applied(op_id)
 
     def _find_by_client_key(self, ctx: CallContext, tool: str, client_key: str,
                             args: dict):
@@ -870,14 +918,30 @@ class Intermediary:
             )
         except Exception:
             tracker.record_result(False, {"error": "adapter exception"})
+            try:
+                self._record_ledger_delta(
+                    ctx, tracker, tool, args, op_id, None, False)
+            except Exception as ledger_err:  # noqa: BLE001
+                # Preserve the adapter error; the ledger gap only means
+                # this failed call is invisible to other workers.
+                _log.debug(
+                    "budget ledger delta failed for %s: %s",
+                    ctx.execution_id, ledger_err)
             raise
         tracker.record_result(res.ok, res.data)
 
         # Phase 1: Cost control (FinOps) and loop detection
-        tracker.add_metric(res.data)
+        metric = tracker.add_metric(res.data)
 
         # Check the budget
         exceeded, _reason = tracker.check_budget()
+
+        # Durable ledger entry: other workers rebuild this execution's
+        # guardrail state from these events (multi-replica deployments).
+        self._record_ledger_delta(
+            ctx, tracker, tool, args, op_id, metric,
+            loop_checked=not exceeded)
+
         if exceeded:
             tracker.record_budget_event(self._store)
             raise BudgetExceededError(
