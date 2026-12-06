@@ -69,6 +69,16 @@ copy them for failover, copy them only to an encrypted, access-
 controlled location with the same retention policy as the live keys,
 and re-destroy person keys after any restore that predates an erasure.
 
+Both paths are fail-closed: `VEXINTER_KEYRING_DIR` on a plan without
+persistent keyrings aborts startup (unless
+`VEXINTER_ALLOW_VOLATILE_KEYS=1`), and a missing
+`VEXINTER_GDPR_INDEX_PATH` disables the `/v1/gdpr/*` endpoints (403)
+rather than serve an index that cannot survive a restart.
+`GET /v1/compliance/posture` (admin token) reports the effective
+posture: store backend, keyring persistence, GDPR index durability and
+which guardrails are shared vs per-process. Check it after deploys and
+before audits.
+
 ## Keys, credentials and rotation
 
 If a long-term private key is compromised, every message ever
@@ -174,15 +184,15 @@ over `env_file`; a single-host `.env` is acceptable for development.
   through a single node or add a shared sequence store. The API
   itself is safe to replicate for authentication and replay
   protection (Postgres-backed sequence guard and rate limiting).
-- **Execution guardrails and quotas are per-process.** Budget, step,
-  deadline, loop and no-progress accounting (`ExecutionBudgetTracker`)
-  and the per-tenant daily execution quota are held in memory, not in
-  the event store. Replicating the API across N workers lets one
-  execution's tool calls spread over N independent trackers, so each
-  worker enforces only the fraction it sees, so thresholds and quotas
-  are effectively multiplied by N. For strict enforcement run a single
-  API replica or route a given execution/tenant to one node; true
-  multi-worker accounting needs a store-backed budget ledger.
+- **Execution guardrails and tenant quotas are store-backed.**
+  `ExecutionBudgetTracker` (budget, steps, deadline, loop and
+  no-progress accounting) persists a compact `budget.track` delta
+  per tool call and replays peers' deltas on every invocation, so
+  limits hold when an execution's calls spread over N API replicas.
+  Deltas carry hashes and counters only, never raw arguments. The
+  per-tenant daily execution quota is durable under Postgres
+  (`vex_tenant_usage`); without Postgres both it and the ledger
+  degrade to per-process state.
 - **Agent lifecycle.** Agent instances are identities, not
   containers. Vexinter does not manage, scale or destroy the
   processes agents run on.

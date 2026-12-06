@@ -307,10 +307,12 @@ service; customers never need to run or configure it.
 | `VEXINTER_METRICS_TOKEN`                                                       | No            | Read-only token for `/metrics` (12+ chars)                                                     |
 | `VEXINTER_LOGIN_MAX_FAILS` / `VEXINTER_LOGIN_LOCK_S`                           | No            | Login lockout (default: 5 / 900s)                                                              |
 | `VEXINTER_REDIS_URL`                                                           | No            | Optional Redis for rate limit, circuit breaker, coordination                                   |
-| `VEXINTER_GDPR_INDEX_PATH`                                                     | No            | Disk cache for the GDPR person index (event-sourced)                                           |
+| `VEXINTER_GDPR_INDEX_PATH`                                                     | No            | GDPR person index path (required to enable `/v1/gdpr/*`)                                       |
+| `VEXINTER_ALLOW_VOLATILE_GDPR_INDEX`                                           | No            | `"1"` serves a per-process GDPR index (dev only)                                               |
 | `VEXINTER_GDPR_LOG_PATH`                                                       | No            | Optional JSONL mirror of completed GDPR erasures                                               |
 | `VEXINTER_RATE_LIMIT_RPS` / `VEXINTER_RATE_LIMIT_BURST`                        | No            | Middleware rate limit                                                                          |
-| `VEXINTER_KEYRING_DIR`                                                         | No            | File keyring dir for `PrivacyStore`                                                            |
+| `VEXINTER_KEYRING_DIR`                                                         | No            | File keyring dir for `PrivacyStore` (paid plans; fails closed otherwise)                       |
+| `VEXINTER_ALLOW_VOLATILE_KEYS`                                                 | No            | `"1"` accepts volatile keys when the plan lacks persistence (dev only)                         |
 | `VEXINTER_KEYS_DB_PATH` / `VEXINTER_KEYS_PASSWORD` / `VEXINTER_KEYS_SALT`      | No            | Encrypted agent-key persistence                                                                |
 | `VEXINTER_LICENSE_BASE_URL` / `VEXINTER_LICENSE_ID` / `VEXINTER_LICENSE_TOKEN` | No            | Signed license endpoint, customer id, secret token (root pubkey is embedded in `vexinter-pro`) |
 | `VEXINTER_LICENSE_CACHE`                                                       | No            | Cache file for the last valid license document                                                 |
@@ -323,7 +325,8 @@ service; customers never need to run or configure it.
 | `VEXINTER_DEFAULT_MAX_TOKENS` / `VEXINTER_COMMUNITY_MAX_TOKENS`                | No            | Token caps: 100k default / 50k Community ceiling                                               |
 
 With `VEXINTER_PG_DSN` set, the event log is PostgreSQL-backed and
-`TierUsage` quotas, `TenantService` membership/tier state, and the GDPR
+`TierUsage` quotas, `TenantService` membership/tier state, per-execution
+budget guardrails (via `budget.track` ledger events), and the GDPR
 person index and erasure requests all survive restarts and work across
 multiple workers. With `InMemoryEventStore` they are per-process only.
 
@@ -387,9 +390,10 @@ starts when the objective is accepted and ends in a terminal state
   agents (Community 3, paid unlimited), MCP connectors (1 / 5 /
   unlimited), persistent encrypted memory via
   `VEXINTER_KEYRING_DIR` (paid plans get `FileKeyRing` from the
-  `vexinter-pro` package, Community gets
-  volatile in-memory keys), GDPR erasure endpoints (paid only, 403 on
-  Community), and the per-task token ceiling. The signed document's
+  `vexinter-pro` package; on Community the service refuses to start
+  rather than silently use volatile keys), GDPR erasure endpoints
+  (paid only, 403 on Community, and 403 without
+  `VEXINTER_GDPR_INDEX_PATH`), and the per-task token ceiling. The signed document's
   `max_instances`
   bounds concurrent instances (Professional: 5, Business: unlimited).
   `VEXINTER_DEFAULT_PLAN` is honored only in dev mode, and an

@@ -119,6 +119,19 @@ retain those terms. Versions published under this edition do not
 convert on a fixed schedule; only the abandonment provision above
 applies to them.
 
+  ---------------------------------------------------------------
+  WARNING
+  ---------------------------------------------------------------
+  The versions covered by the MIT conversion above (v0.6.0, v0.6.1
+  and v0.6.3) are frozen snapshots. The copyright holders do NOT
+  recommend deploying them as-is in production: they may contain
+  defects, technical limitations and security vulnerabilities that
+  have been addressed in later releases. The MIT grant makes this
+  source code freely usable; it does not constitute a recommendation
+  or a warranty of any kind. For production deployments, use a
+  currently maintained release.
+  ---------------------------------------------------------------
+
 ---------------------------------------------------------------------
 5. Patent Grant and Third-Party Components
 ---------------------------------------------------------------------

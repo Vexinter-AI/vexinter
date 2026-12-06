@@ -717,7 +717,7 @@ differs between plans is enforced per operation:
 | --- | --- | --- | --- |
 | Registered agents | 3 | Unlimited | Unlimited |
 | MCP connectors | 1 | 5 | Unlimited |
-| Persistent keyring (`VEXINTER_KEYRING_DIR`) | In-memory keys only | FileKeyRing | FileKeyRing |
+| Persistent keyring (`VEXINTER_KEYRING_DIR`) | Startup error | FileKeyRing | FileKeyRing |
 | GDPR erasure endpoints | 403 | Enabled | Enabled |
 | Per-task token ceiling | `VEXINTER_COMMUNITY_MAX_TOKENS` (50,000) | Plan default + custom budgets | Plan default + custom budgets |
 | Concurrent instances | No cap | `max_instances` in license (5) | Unlimited |
@@ -729,13 +729,23 @@ differs between plans is enforced per operation:
 - **MCP connectors** are counted at startup: the number of
   `MCPAdapter` instances in `VEXINTER_ADAPTERS` must not exceed the
   plan cap, an over-cap configuration fails fast with a clear error.
-- **Keyring**: on Community, `VEXINTER_KEYRING_DIR` falls back to
-  in-memory keys with a warning, encrypted data does not survive
-  restarts. Paid plans get the persistent `FileKeyRing`
-  (`vexinter_pro.privacy.FileKeyRing`, part of the `vexinter-pro`
-  package).
+- **Keyring**: `VEXINTER_KEYRING_DIR` requires a plan with persistent
+  keyrings. On Community the service refuses to start rather than
+  silently fall back to volatile in-memory keys (lost on restart =
+  crypto-shredded store); `VEXINTER_ALLOW_VOLATILE_KEYS=1` accepts
+  the downgrade explicitly for development. Paid plans get the
+  persistent `FileKeyRing` (`vexinter_pro.privacy.FileKeyRing`, part
+  of the `vexinter-pro` package).
 - **GDPR endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`) return 403 on
-  Community.
+  Community. On paid plans they additionally require
+  `VEXINTER_GDPR_INDEX_PATH`: without it the person-index keys would
+  be per-process and unrecoverable after a restart, so the endpoints
+  are disabled (403) rather than serve non-durable state.
+  `VEXINTER_ALLOW_VOLATILE_GDPR_INDEX=1` re-enables them explicitly.
+- **Compliance posture**: `GET /v1/compliance/posture` (admin token)
+  reports the effective deployment posture: store backend, keyring
+  persistence, GDPR index durability, plan and which guardrails are
+  shared vs per-process. Check it before audits or when scaling out.
 - Gates resolve from the verified license document on each operation,
   so an upgrade takes effect within the license cache TTL (24 h), no
   restart required. The MCP connector count is the exception: it is
@@ -832,6 +842,11 @@ The budget tracker enforces, per execution (invoke and MCP paths):
 A "no-progress" violation means a sliding window of N calls produced
 **no new outcome** (tool + args + result). Repeated calls that return
 different data, legitimate polling, count as progress.
+
+Guardrail state is durable: each call appends a compact `budget.track`
+event (hashes and counters only, never raw arguments), and every worker
+replays peers' deltas before enforcing, so limits hold when an
+execution's calls spread across API replicas on a shared event store.
 
 Violations abort the execution with an `EXECUTION_LIMIT` audit event;
 the task can then be recovered or completed manually.
