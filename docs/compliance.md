@@ -8,8 +8,8 @@ the verification model, for security, legal and ops reviewers.
 ## Plans and licensing
 
 - **Community**, free, source-available under the Vexinter Community
-  License (non-commercial; converts to MIT two years after each
-  release). Sized as a complete development sandbox, not a trial.
+  License (non-commercial; converts to MIT only if the project is
+  abandoned). Sized as a complete development sandbox, not a trial.
 - **Professional / Business**, commercial plans under the
   [Terms of Service](https://vexinter.com/terms). Pro capabilities
   ship as a separately signed package: plan validation is
@@ -87,7 +87,8 @@ infrastructure:
     plan, an over-cap configuration fails fast with a clear error.
   - **Persistent encrypted memory**: Community gets the in-memory
     privacy store (volatile keys, lost on restart). `VEXINTER_KEYRING_DIR`
-    only produces a persistent `FileKeyRing` on paid plans.
+    only produces a persistent `FileKeyRing` on paid plans; the class
+    lives in the `vexinter-pro` package (`vexinter_pro.privacy`).
   - **GDPR erasure endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`):
     paid plans only, they return 403 on Community. The `/v1/gdpr/*`
     endpoints additionally require the `vexinter-pro` package to be
@@ -124,6 +125,15 @@ you. Vexinter provides the mechanism and documents precisely what
 remains after erasure. Confirming that the residue is acceptable is
 your compliance obligation.
 </div>
+
+Cryptographic erasure is a recognized technique under GDPR guidance:
+destroying the only key that renders data irrecoverable is generally
+accepted as erasure, provided the key cannot be reconstructed from
+public values and backups do not retain it. Vexinter's append-only
+audit trail documents each erasure event, so you can evidence the
+destruction. Your operational obligations are keeping the key
+directory outside database backups and retaining proof that erasure
+ran.
 
 `POST /v1/privacy/erase` performs per-person erasure: sensitive fields
 are encrypted at rest (`PrivacyStore`, AES-256-GCM, one key per

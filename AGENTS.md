@@ -23,3 +23,15 @@
 - Release workflows (PyPI/npm) are idempotent: they skip publishing
   when the version already exists on the registry. Do not remove the
   pre-publish existence checks.
+
+## Site mirrors
+
+- `app/` and `components/` in this repo are stale local copies of the
+  marketing site. The source of truth is `/home/facu/Proyectos/vexinter-private`
+  (same relative paths). NEVER copy these files public -> private;
+  edit in private and mirror private -> public only if needed.
+- `docs/*.md`, `LICENSE-COMMUNITY.md`, `TERMS-OF-SERVICE.md`,
+  `PRIVACY.md` are mirrored public -> private (public is source of
+  truth). After editing them here, copy to the private repo and
+  redeploy the site (`npm run build` + `npx wrangler pages deploy out
+  --project-name vexinter` from the private repo root).

@@ -5,7 +5,7 @@ from vexinter.core.events import EventDraft, EventType
 from vexinter.core.runtime import LocalRuntime
 from vexinter.core.store import EventQuery, InMemoryEventStore
 from vexinter.demo import BillingAdapter, CrmAdapter
-from vexinter.privacy import FileKeyRing, InMemoryKeyRing, PrivacyStore
+from vexinter.privacy import InMemoryKeyRing, PrivacyStore
 from vexinter.sdk import Task
 
 EMAIL = DATA["email"]
@@ -90,19 +90,6 @@ def test_an_erased_execution_is_not_re_encrypted_with_a_new_key():
     assert "_enc" not in crudo.payload
     assert crudo.payload["_redacted"] == ["args"]
     assert EMAIL not in _crudo(inner)
-
-
-def test_the_file_keyring_persists_and_erases(tmp_path):
-    r1 = FileKeyRing(tmp_path)
-    k = r1.get_or_create("exec_1")
-    assert len(k) == 32 and r1.get_or_create("exec_1") == k
-    r2 = FileKeyRing(tmp_path)                      # restart
-    assert r2.get("exec_1") == k
-    assert r2.destroy("exec_1") is True
-    r3 = FileKeyRing(tmp_path)
-    assert r3.get("exec_1") is None and r3.get_or_create("exec_1") is None
-    assert r3.is_erased("exec_1")
-    assert not any(p.suffix == ".key" for p in tmp_path.iterdir())
 
 
 def test_forget_tasks_removes_the_episodes_of_the_memory():

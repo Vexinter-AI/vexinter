@@ -4,9 +4,10 @@ Vexinter Community License (Source Available)
 Copyright (c) 2026 Facundo Oyola and contributors
 
 This software is distributed under the **Vexinter Community License**,
-a source-available license. It permits non-commercial use only and
-converts to the permissive MIT License for each published version
-two years after that version's publication date.
+a source-available license. It permits non-commercial use only. It
+does not convert to an open-source license on a fixed schedule; it
+converts to the MIT License only if the project is abandoned (see
+section 4).
 
 ---------------------------------------------------------------------
 1. Grant of Rights
@@ -91,24 +92,32 @@ and requires a commercial license.
   repository and remain available under this license.
 
 ---------------------------------------------------------------------
-4. Conversion to MIT (Future Open Source)
+4. Abandonment and Continuity
 ---------------------------------------------------------------------
-Each published version of this Software automatically converts to the
-**MIT** license (permissive, unlimited commercial use) **two years
-after its Publication Date**. The **Publication Date** of a version is
-the date its corresponding Git tag or GitHub Release is first published
-in the official repository. This conversion applies to the public
-source code in the repository only; it does **not** apply to the
-private `vexinter-pro` package, signed binaries or other Commercial
-Services, which remain governed by the Terms of Service.
+This license does not convert to MIT on a fixed schedule. It remains
+in force indefinitely while the project is maintained.
 
-Publication Dates of record:
+If the copyright holders cease commercial operation of the project,
+or publicly abandon it, defined as no new public release for 24
+consecutive months, this license automatically converts to the MIT
+License for every version published under it, effective on the date
+the abandonment condition is met. The conversion is self-executing
+and irrevocable once triggered; no action by the copyright holders
+is required.
 
-| Version | Publication Date | Converts to MIT on |
-| --- | --- | --- |
-| v0.6.0 | 2026-11-30 | 2028-11-30 |
-| v0.6.1 | 2026-12-01 | 2028-12-01 |
-| v0.6.3 | 2026-12-04 | 2028-12-04 |
+This conversion applies to the public source code in the repository
+only; it does not apply to the private `vexinter-pro` package, signed
+binaries or other Commercial Services, which remain governed by the
+Terms of Service. Business subscribers receive additional continuity
+commitments under the Terms of Service.
+
+Versions v0.6.0, v0.6.1 and v0.6.3 were published under the prior
+edition of this license, which provided for automatic conversion to
+the MIT License two years after each version's publication date
+(2028-11-30, 2028-12-01 and 2028-12-04 respectively). Those versions
+retain those terms. Versions published under this edition do not
+convert on a fixed schedule; only the abandonment provision above
+applies to them.
 
 ---------------------------------------------------------------------
 5. Patent Grant and Third-Party Components

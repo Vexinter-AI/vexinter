@@ -266,6 +266,14 @@ failure to pay for the subscription.
    executions, events and memory generated while using the Software. We
    do not access them.
 
+4. **Business continuity:** if Vexinter ceases commercial operations or
+   publicly abandons the product (no new public release for 24
+   consecutive months), the license granted to active **Business**
+   subscribers converts to the MIT License, covering the Software,
+   including the `vexinter-pro` package. The conversion is automatic
+   and irrevocable once the trigger condition is met. This commitment
+   survives termination or cancellation of the subscription.
+
 ---
 
 ## 9. Warranties, Disclaimers and Limitation of Liability
