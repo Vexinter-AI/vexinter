@@ -1829,42 +1829,55 @@ def make_app(
             raise HTTPException(409, rechazadas)
         return {"erased": borradas, "rejected": rechazadas}
 
-    # === GDPR Art.17 per-person erasure ===
-    # The person index and erasure requests are event-sourced: they
-    # rebuild from the log on restart, so they work across workers.
-    from vexinter.core.gdpr_erasure import (
-        GDPRErasureService,
-        PersonIndex,
-        auto_index_person_from_events,
-    )
+    # === GDPR Art.17 per-person erasure (vexinter-pro feature) ===
+    # The implementation lives in the private vexinter-pro package.
+    # Community installs get a clean 403 on these endpoints.
+    try:
+        from vexinter_pro import gdpr_erasure as _gdpr_erasure_mod
+    except ImportError:
+        _gdpr_erasure_mod = None
+    _gdpr_mod: Any = _gdpr_erasure_mod
 
-    _gdpr_index_path = os.environ.get("VEXINTER_GDPR_INDEX_PATH")
-    if not _gdpr_index_path:
-        logging.getLogger(__name__).warning(
-            "VEXINTER_GDPR_INDEX_PATH is not set: person-index and "
-            "erasure-request events are encrypted but their keys are "
-            "per-process, so the index cannot be rebuilt after a "
-            "restart. Set VEXINTER_GDPR_INDEX_PATH (shared across "
-            "workers) for a durable GDPR index.")
-    _gdpr_index = PersonIndex(
-        store=rt.store,
-        index_path=_gdpr_index_path or None)
-    _gdpr = GDPRErasureService(
-        rt.store, _gdpr_index,
-        erasure_log_path=os.environ.get("VEXINTER_GDPR_LOG_PATH") or None,
-        eraser=rt.store.erase if hasattr(rt.store, "erase") else None)
+    _gdpr_index: Any = None
+    _gdpr: Any = None
+    if _gdpr_mod is not None:
+        # The person index and erasure requests are event-sourced:
+        # they rebuild from the log on restart, so they work across
+        # workers.
+        _gdpr_index_path = os.environ.get("VEXINTER_GDPR_INDEX_PATH")
+        if not _gdpr_index_path:
+            logging.getLogger(__name__).warning(
+                "VEXINTER_GDPR_INDEX_PATH is not set: person-index and "
+                "erasure-request events are encrypted but their keys are "
+                "per-process, so the index cannot be rebuilt after a "
+                "restart. Set VEXINTER_GDPR_INDEX_PATH (shared across "
+                "workers) for a durable GDPR index.")
+        _gdpr_index = _gdpr_mod.PersonIndex(
+            store=rt.store,
+            index_path=_gdpr_index_path or None)
+        _gdpr = _gdpr_mod.GDPRErasureService(
+            rt.store, _gdpr_index,
+            erasure_log_path=os.environ.get("VEXINTER_GDPR_LOG_PATH") or None,
+            eraser=rt.store.erase if hasattr(rt.store, "erase") else None)
+
+    def _require_gdpr():
+        if _gdpr is None or _gdpr_index is None:
+            raise HTTPException(
+                403, "GDPR erasure requires the vexinter-pro package")
 
     @app.post("/v1/gdpr/index", dependencies=[Depends(require_admin)])
     def gdpr_index_backfill():
         """Backfills the person index from existing log events."""
         _require_paid_memory()
-        return {"indexed": auto_index_person_from_events(rt.store,
-                                                         _gdpr_index)}
+        _require_gdpr()
+        return {"indexed": _gdpr_mod.auto_index_person_from_events(
+            rt.store, _gdpr_index)}
 
     @app.get("/v1/gdpr/persons/{person_id}",
              dependencies=[Depends(require_admin)])
     def gdpr_person(person_id: str):
         _require_paid_memory()
+        _require_gdpr()
         entry = _gdpr_index.get_person_data(person_id)
         if entry is None:
             raise HTTPException(404, "unknown person")
@@ -1883,6 +1896,7 @@ def make_app(
         verification token, deliver the token to the data subject
         out-of-band, then confirm via /verify."""
         _require_paid_memory()
+        _require_gdpr()
         req = _gdpr.request_erasure(
             b.person_id, requested_by=b.requested_by, reason=b.reason)
         return {"request": req.model_dump(mode="json"),
@@ -1892,6 +1906,7 @@ def make_app(
               dependencies=[Depends(require_admin)])
     def gdpr_verify_erasure(request_id: str, b: GdprVerifyBody):
         _require_paid_memory()
+        _require_gdpr()
         try:
             req = _gdpr.verify_and_execute(request_id, b.verification_token)
         except ValueError as e:
@@ -1903,6 +1918,7 @@ def make_app(
              dependencies=[Depends(require_admin)])
     def gdpr_list_requests(person_id: str | None = None):
         _require_paid_memory()
+        _require_gdpr()
         return {"requests": [
             r.model_dump(mode="json")
             for r in _gdpr.list_requests(person_id)]}

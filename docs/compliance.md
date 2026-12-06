@@ -89,7 +89,10 @@ infrastructure:
     privacy store (volatile keys, lost on restart). `VEXINTER_KEYRING_DIR`
     only produces a persistent `FileKeyRing` on paid plans.
   - **GDPR erasure endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`):
-    paid plans only, they return 403 on Community.
+    paid plans only, they return 403 on Community. The `/v1/gdpr/*`
+    endpoints additionally require the `vexinter-pro` package to be
+    installed on the server; without it they return 403 even on paid
+    plans.
   - **Per-task token ceiling**: Community executions are capped at
     `VEXINTER_COMMUNITY_MAX_TOKENS` (default 50,000); paid plans get
     the higher default and custom budgets.
@@ -130,6 +133,9 @@ chain stays verifiable (`store.verify_chain()` still passes).
 `GET /v1/gdpr/erasure-requests` exposes erasure request status to
 admins. Both endpoints are **paid-plan features** (Professional and
 Business); on Community they return 403, matching the pricing page.
+The `/v1/gdpr/*` endpoints are implemented in the private
+`vexinter-pro` package: the server must have it installed and a paid
+license active, otherwise they return 403.
 
 The person index and the erasure-request audit log get the same
 treatment: `gdpr_person_index` and `gdpr_erasure_request` events never
@@ -168,6 +174,41 @@ secrets placement and the full credential-rotation procedure are
 consolidated in **Production architecture and responsibility**
 (Deployment tab). That matrix is the canonical statement of who
 secures what; this section exists so reviewers know where to look.
+
+### Cryptographic posture and post-quantum readiness
+
+Current primitives: Ed25519 for credential and envelope signatures,
+X25519 ephemeral-static ECDH for message encryption, AES-256-GCM for
+all symmetric payload encryption, HKDF/PBKDF2 for key derivation and
+SHA-256 for the audit hash chain.
+
+Against a cryptographically relevant quantum computer (CRQC):
+
+- **Symmetric primitives are unaffected in practice.** Grover's
+  algorithm halves the effective security of AES-256 and SHA-256 to
+  ~128 bits, still beyond reach. This covers `PrivacyStore` payloads,
+  the GDPR person index and every event-log ciphertext.
+- **Elliptic-curve keys are the exposed surface.** Shor's algorithm
+  breaks Ed25519 and X25519. Two consequences: recorded signatures
+  become forgeable, and ECDH shared secrets become recomputable.
+- **Crypto-shredding stays effective for symmetric keys.** Erasure
+  destroys random AES keys that are not derivable from public values;
+  no quantum algorithm recovers them. It does **not** protect
+  ECDH-derived message keys: the envelope transcript (ephemeral public
+  key + ciphertext) suffices to recompute the shared secret once
+  X25519 falls, so historical E2E message bodies remain exposed to a
+  harvest-now-decrypt-later scenario regardless of later key
+  destruction.
+
+Migration posture: NIST's finalized standards (FIPS 203 ML-KEM for
+key establishment, FIPS 204 ML-DSA for signatures, FIPS 205 SLH-DSA as
+hash-based backup) are the targets. Vexinter's credential and envelope
+formats currently pin Ed25519/X25519 without algorithm identifiers, so
+the planned path is hybrid-first: X25519+ML-KEM-768 for envelopes and
+Ed25519+ML-DSA for credentials, then PQC-only once classical schemes
+are retired. TLS is outside this layer: it is the operator's reverse
+proxy or hosting provider's edge, where hybrid PQC TLS is already
+rolling out.
 
 ---
 
