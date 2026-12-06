@@ -24,6 +24,11 @@ import {
   deriveAesGcmKey,
   aesGcmEncrypt,
   aesGcmDecrypt,
+  decodeKeyBlob,
+  kemDecapsulate,
+  kemEncapsulate,
+  pqcSign,
+  pqcVerify,
   x25519,
   type AgentKeyMaterial,
   type Credential,
@@ -143,7 +148,8 @@ function signableMaterial(env: Envelope): Uint8Array {
     eph_pub: env.eph_pub,
     nonce: env.nonce,
     ct: env.ct,
-    ct_hash: env.ct_hash
+    ct_hash: env.ct_hash,
+    kem_ct: env.kem_ct ?? null
   }));
 }
 
@@ -170,7 +176,7 @@ function aad(header: EnvelopeHeader, bodyHash: string): Uint8Array {
 export async function createEnvelope(
   fromCreds: RemoteCredentials,
   toAgent: string,
-  toEncryptionPub: Uint8Array,
+  toEncryptionPub: Uint8Array | string,
   payload: unknown,
   options: {
     taskId?: string | null;
@@ -199,10 +205,23 @@ export async function createEnvelope(
   const body = new TextEncoder().encode(canonicalJson(payload));
   const bodyHash = sha256Hex(body);
 
-  // E2E encryption: ECDH(eph_priv, recipient_pub) → HKDF → AES-GCM with real AAD
+  // E2E encryption: ECDH(eph_priv, recipient_pub) → HKDF → AES-GCM with real AAD.
+  // Hybrid KEM (parity with envelope.py): when the recipient advertises
+  // mlkem768, encapsulate and append the PQ shared secret to the X25519
+  // one; the HKDF input is their concatenation.
+  const recipientKem = decodeKeyBlob(toEncryptionPub, 'kem');
   const ephPriv = webcrypto.getRandomValues(new Uint8Array(32));
   const ephPub = x25519.getPublicKey(ephPriv);
-  const shared = x25519KeyAgreement(ephPriv, toEncryptionPub);
+  const xShared = x25519KeyAgreement(ephPriv, recipientKem['x25519']);
+  let shared = xShared;
+  let kemCt: string | null = null;
+  if (recipientKem['mlkem768']) {
+    const pq = kemEncapsulate(recipientKem['mlkem768']);
+    shared = new Uint8Array(xShared.length + pq.sharedSecret.length);
+    shared.set(xShared, 0);
+    shared.set(pq.sharedSecret, xShared.length);
+    kemCt = toBase64(pq.ciphertext);
+  }
   const nonce = webcrypto.getRandomValues(new Uint8Array(12));
   const key = deriveAesGcmKey(shared, nonce);
   const ct = aesGcmEncrypt(key, nonce, body, aad(header, bodyHash));
@@ -214,11 +233,17 @@ export async function createEnvelope(
     nonce: toBase64(nonce),
     ct: toBase64(ct),
     ct_hash: sha256Hex(ct),
-    signature: ''
+    signature: '',
+    kem_ct: kemCt
   };
 
-  const signature = sign(fromCreds.keys.signing_priv, signableMaterial(envelope));
-  return { ...envelope, signature: toBase64(signature) };
+  const material = signableMaterial(envelope);
+  const signature = sign(fromCreds.keys.signing_priv, material);
+  let pqSignature: string | null = null;
+  if (fromCreds.keys.pqc) {
+    pqSignature = toBase64(pqcSign(fromCreds.keys.pqc.signing_priv_jwk, material));
+  }
+  return { ...envelope, signature: toBase64(signature), pq_signature: pqSignature };
 }
 
 /**
@@ -229,11 +254,31 @@ export function verifyEnvelopeSignature(
   envelope: Envelope,
   senderCredential: Credential
 ): void {
-  const sigValid = verify(
-    senderCredential.signing_pub,
-    signableMaterial(envelope),
-    fromBase64(envelope.signature)
-  );
+  // The credential advertises every signing algorithm it commits to
+  // (parity with verify_signatures in pqc.py): a hybrid credential
+  // requires BOTH the Ed25519 and the ML-DSA-65 signature to verify.
+  const pubKeys = decodeKeyBlob(senderCredential.signing_pub, 'signing');
+  const material = signableMaterial(envelope);
+  const sigFields: Record<string, string | null | undefined> = {
+    ed25519: envelope.signature,
+    mldsa65: envelope.pq_signature ?? null
+  };
+  let sigValid = true;
+  for (const alg of Object.keys(pubKeys)) {
+    const sigB64 = sigFields[alg];
+    if (!sigB64) {
+      sigValid = false;
+      break;
+    }
+    const sig = fromBase64(sigB64);
+    const ok = alg === 'ed25519'
+      ? verify(pubKeys[alg], material, sig)
+      : pqcVerify(pubKeys[alg], material, sig);
+    if (!ok) {
+      sigValid = false;
+      break;
+    }
+  }
   if (!sigValid) {
     const rejection: Rejection = {
       reason: 'bad_signature',
@@ -274,10 +319,25 @@ export async function decryptEnvelope(
     throw new Error('ct_hash mismatch');
   }
 
-  // ECDH(recipient_priv, eph_pub) → HKDF → AES-GCM
+  // ECDH(recipient_priv, eph_pub) → HKDF → AES-GCM.
+  // Hybrid KEM: a kem_ct field means the sender also encapsulated to our
+  // ML-KEM-768 key; the shared secret is x25519_ss ++ mlkem_ss.
   const ephPub = fromBase64(envelope.eph_pub);
   const nonce = fromBase64(envelope.nonce);
-  const shared = x25519KeyAgreement(recipientKeys.encryption_priv, ephPub);
+  const xShared = x25519KeyAgreement(recipientKeys.encryption_priv, ephPub);
+  let shared = xShared;
+  if (envelope.kem_ct) {
+    if (!recipientKeys.pqc) {
+      throw new Error('envelope requires ML-KEM-768 key material (pqc)');
+    }
+    const pqShared = kemDecapsulate(
+      recipientKeys.pqc.kem_priv_jwk,
+      fromBase64(envelope.kem_ct)
+    );
+    shared = new Uint8Array(xShared.length + pqShared.length);
+    shared.set(xShared, 0);
+    shared.set(pqShared, xShared.length);
+  }
   const key = deriveAesGcmKey(shared, nonce);
 
   const pt = aesGcmDecrypt(key, nonce, ct, aad(envelope.header, envelope.body_hash));

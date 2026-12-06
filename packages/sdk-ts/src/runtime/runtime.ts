@@ -24,7 +24,7 @@ import type {
   AdminSummary,
   ChainVerifyResult
 } from '../types';
-import { VexinterError, vexCrypto, fromBase64 } from '../crypto';
+import { VexinterError, vexCrypto, publicKeyEncoding, generatePqcKeyMaterial, isPqcSupported } from '../crypto';
 
 export interface AsyncRemoteRuntimeConfig {
   endpoint: string;
@@ -124,8 +124,7 @@ export class AsyncRemoteRuntime {
       credential_id: string;
     }>('POST', '/v1/identity/credentials', {
       instance_id: instanceId,
-      signing_pub: RemoteCredentials.toBase64(keys.signing_pub),
-      encryption_pub: RemoteCredentials.toBase64(keys.encryption_pub)
+      ...publicKeyEncoding(keys)
     }, { admin: true });
 
     return new RemoteCredentials(
@@ -161,14 +160,25 @@ export class AsyncRemoteRuntime {
       encryption_pub: encryption.publicKey
     };
 
+    // Rotation preserves the key class: PQC credentials get fresh
+    // ML-DSA-65/ML-KEM-768 successors so the hybrid guarantee survives.
+    if (creds.keys.pqc) {
+      if (!isPqcSupported()) {
+        throw new VexinterError(
+          'Cannot rotate PQC credentials: this Node.js lacks ML-DSA-65/ML-KEM-768 support',
+          500, 'PQC_UNSUPPORTED'
+        );
+      }
+      newKeys.pqc = generatePqcKeyMaterial(newKeys.signing_pub, newKeys.encryption_pub);
+    }
+
     const response = await this.http.request<{
       agent_id: string;
       instance_id: string;
       credential_id: string;
       previous_valid_until?: string;
     }>('POST', '/v1/identity/credentials/rotate', {
-      signing_pub: RemoteCredentials.toBase64(newKeys.signing_pub),
-      encryption_pub: RemoteCredentials.toBase64(newKeys.encryption_pub)
+      ...publicKeyEncoding(newKeys)
     }, { credentials: creds });
 
     // The rotated-out credential stays valid until previous_valid_until
@@ -314,7 +324,10 @@ export class AsyncRemoteRuntime {
   ): Promise<void> {
     // Get recipient's encryption public key
     const encPubB64 = await this.getEncryptionPub(toAgent);
-    const toEncryptionPub = fromBase64(encPubB64);
+    // The service returns the stored key encoding verbatim: raw base64
+    // for classical keys or the composite {"v":1,...} blob for PQC.
+    // decodeKeyBlob inside createEnvelope accepts both forms.
+    const toEncryptionPub = encPubB64;
 
     // Strictly increasing sequence per pair (from_agent → to_agent);
     // the service requires it in §9.4. It must be fetched BEFORE signing.

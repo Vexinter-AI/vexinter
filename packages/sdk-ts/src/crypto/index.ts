@@ -10,7 +10,16 @@ import { sha256 } from '@noble/hashes/sha256';
 import { sha512 } from '@noble/hashes/sha512';
 import { hkdf } from '@noble/hashes/hkdf';
 import { x25519 } from '@noble/curves/ed25519';
-import { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import {
+  createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, randomUUID, webcrypto,
+} from 'node:crypto';
+import {
+  decodeKeyBlob,
+  encodeKeyBlob,
+  generatePqcKemKeys,
+  generatePqcSigningKeys,
+  isPqcSupported,
+} from './pqc';
 import {
   VexinterError,
   RejectionError,
@@ -21,7 +30,8 @@ import {
   type Envelope,
   type EnvelopeHeader,
   type Rejection,
-  type MessageAck
+  type MessageAck,
+  type PqcKeyMaterial
 } from '../types/index';
 
 // Setup sha512Sync for @noble/ed25519
@@ -32,7 +42,19 @@ export { x25519 };
 
 // Re-export error classes (defined in types) - as values
 export { VexinterError, RejectionError, RemoteError };
-export type { RejectionReason, AgentKeyMaterial, Credential, Envelope, EnvelopeHeader, Rejection, MessageAck };
+export type { RejectionReason, AgentKeyMaterial, Credential, Envelope, EnvelopeHeader, Rejection, MessageAck, PqcKeyMaterial };
+export {
+  decodeKeyBlob,
+  encodeKeyBlob,
+  isKeyBlob,
+  isPqcSupported,
+  kemDecapsulate,
+  kemEncapsulate,
+  pqcSign,
+  pqcVerify,
+  generatePqcKemKeys,
+  generatePqcSigningKeys,
+} from './pqc';
 
 // Exported under a non-colliding name: `crypto` would shadow the Web Crypto
 // API global for any consumer doing `import { crypto } from '@vexinter-ai/sdk'`.
@@ -228,17 +250,69 @@ export function fromBase64(b64: string): Uint8Array {
 }
 
 /**
- * Create a new AgentKeyMaterial with fresh keys
+ * Create a new AgentKeyMaterial with fresh keys.
+ * `pqc` (default true, same as the Python SDK) adds ML-DSA-65 signing
+ * and ML-KEM-768 key-establishment keys; requires a Node.js with
+ * OpenSSL 3.5+ PQC support (isPqcSupported()). Pass false for
+ * classical-only material on older runtimes.
  */
-export function createAgentKeyMaterial(): AgentKeyMaterial {
+export function createAgentKeyMaterial(options: { pqc?: boolean } = {}): AgentKeyMaterial {
+  const pqc = options.pqc ?? true;
   const { privateKey: signing_priv, publicKey: signing_pub } = generateSigningKeyPair();
   const { privateKey: encryption_priv, publicKey: encryption_pub } = generateEncryptionKeyPair();
 
-  return {
+  const keys: AgentKeyMaterial = {
     signing_priv,
     signing_pub,
     encryption_priv,
     encryption_pub
+  };
+
+  if (pqc) {
+    if (!isPqcSupported()) {
+      throw new VexinterError(
+        'Post-quantum keys require Node.js with ML-DSA-65/ML-KEM-768 ' +
+        '(OpenSSL 3.5+, Node 24+); pass { pqc: false } for classical keys',
+        500, 'PQC_UNSUPPORTED'
+      );
+    }
+    const pqcKeys = generatePqcKeyMaterial(signing_pub, encryption_pub);
+    keys.pqc = pqcKeys;
+  }
+  return keys;
+}
+
+/**
+ * Builds the PQC half of AgentKeyMaterial plus the composite public
+ * key blobs (same {"v":1,"keys":{...}} format as vexinter/identity/pqc.py).
+ */
+export function generatePqcKeyMaterial(
+  signingPub: Uint8Array,
+  encryptionPub: Uint8Array
+): PqcKeyMaterial {
+  const signing = generatePqcSigningKeys();
+  const kem = generatePqcKemKeys();
+  return {
+    signing_priv_jwk: signing.privJwk,
+    kem_priv_jwk: kem.privJwk,
+    signing_pub_blob: encodeKeyBlob({ ed25519: signingPub, mldsa65: signing.pubRaw }, 'signing'),
+    kem_pub_blob: encodeKeyBlob({ x25519: encryptionPub, mlkem768: kem.pubRaw }, 'kem'),
+  };
+}
+
+/**
+ * Public key encodings to register with the service: composite key
+ * blobs when PQC material is present, raw base64 otherwise (the blob
+ * codec emits the legacy form for classical-only sets, so this is
+ * always safe to send).
+ */
+export function publicKeyEncoding(keys: AgentKeyMaterial): { signing_pub: string; encryption_pub: string } {
+  if (keys.pqc) {
+    return { signing_pub: keys.pqc.signing_pub_blob, encryption_pub: keys.pqc.kem_pub_blob };
+  }
+  return {
+    signing_pub: encodeKeyBlob({ ed25519: keys.signing_pub }, 'signing'),
+    encryption_pub: encodeKeyBlob({ x25519: keys.encryption_pub }, 'kem'),
   };
 }
 
@@ -255,7 +329,8 @@ export function serializeKeyMaterial(keys: AgentKeyMaterial): string {
     instance_id: keys.instance_id,
     agent_id: keys.agent_id,
     expires_at: keys.expires_at,
-    grace_until: keys.grace_until
+    grace_until: keys.grace_until,
+    pqc: keys.pqc
   });
 }
 
@@ -273,7 +348,8 @@ export function deserializeKeyMaterial(json: string): AgentKeyMaterial {
     instance_id: data.instance_id,
     agent_id: data.agent_id,
     expires_at: data.expires_at,
-    grace_until: data.grace_until
+    grace_until: data.grace_until,
+    pqc: data.pqc ?? undefined
   };
 
   // Integrity checks: wrong lengths or mismatched pairs mean the material
