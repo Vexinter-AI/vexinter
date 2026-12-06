@@ -1,25 +1,20 @@
 """Tests for the auxiliary modules that were broken:
-multitenancy, gdpr_erasure, deep_memory, external_anchor and persistence.
+multitenancy, deep_memory, external_anchor and persistence.
 
 They cover the paths that used to fail at runtime (EventType.SYSTEM_CHECKPOINT,
 append without stream, new_id without prefix, nonexistent kwargs in EventQuery,
 AgentKeyMaterial without private-key serialization).
 """
-import json
 
 import pytest
 
 from vexinter.core.deep_memory import DeepMemoryService, MemoryType
-from vexinter.core.events import EventDraft, EventType
+from vexinter.core.events import EventType
 from vexinter.core.external_anchor import (
     CredentialDirectory,
     ExternalSignerType,
     LocalHSMSigner,
     SigningAlgorithm,
-)
-from vexinter.core.gdpr_erasure import (
-    GDPRErasureService,
-    PersonIndex,
 )
 from vexinter.core.multitenancy import (
     TenantRole,
@@ -86,84 +81,6 @@ def test_tenant_remove_member_and_unknown_tenant():
     assert svc.get_tenant_by_user("extra") is None
     assert svc.get_tenant("nope") is None
     assert svc.add_member("nope", "x", {TenantRole.VIEWER}) is None
-
-
-# ---------- gdpr_erasure ----------
-
-def _gdpr(tmp_path):
-    store = InMemoryEventStore()
-    index = PersonIndex(index_path=tmp_path / "person_index.pkl")
-    svc = GDPRErasureService(store, index, erasure_log_path=tmp_path / "log.jsonl")
-    return store, index, svc
-
-
-def test_person_index_associate_persist_and_remove(tmp_path):
-    index = PersonIndex(index_path=tmp_path / "idx.pkl")
-    index.associate_person("person_1", "exec_1", task_id="task_1",
-                           agent_id="ag_1")
-    assert index.get_executions_for_person("person_1") == {"exec_1"}
-    assert "person_1" in index.list_persons()
-
-    # Reload from disk (pickle roundtrip)
-    index2 = PersonIndex(index_path=tmp_path / "idx.pkl")
-    assert index2.get_executions_for_person("person_1") == {"exec_1"}
-
-    removed = index2.remove_person("person_1")
-    assert removed is not None and removed.person_id == "person_1"
-    assert index2.get_person_data("person_1") is None
-
-
-def test_gdpr_erasure_redacts_and_completes(tmp_path):
-    store, index, svc = _gdpr(tmp_path)
-
-    # Event with personal data in execution exec_1
-    store.append(EventDraft(
-        type=EventType.TOOL_INVOKED, execution_id="exec_1", task_id="task_1",
-        payload={"tool": "crm.update", "args": {"email": "a@b.c", "name": "Ana"}},
-    ), stream="exec_1")
-    index.associate_person("person_1", "exec_1", agent_id="ag_1")
-
-    req = svc.request_erasure("person_1", requested_by="dpo",
-                              reason="data subject request")
-    assert req.request_id
-
-    # Wrong token → rejection
-    with pytest.raises(ValueError, match="token"):
-        svc.verify_and_execute(req.request_id, "wrong-token")
-
-    done = svc.verify_and_execute(req.request_id, req.verification_token)
-    assert done.status.value == "completed"
-    assert done.affected_executions == ["exec_1"]
-
-    # The linked redaction event must exist (append-only, "gdpr" stream)
-    redactions = [
-        e for e in store.query(EventQuery(
-            types={EventType.SYSTEM_CHECKPOINT}, limit=1000))
-        if (e.payload or {}).get("event") == "gdpr_redaction"
-    ]
-    assert redactions, "the redaction event was not recorded"
-    fields = redactions[-1].payload["redacted_fields"]
-    assert any("email" in f for f in fields)
-
-    # The person leaves the index
-    assert index.get_person_data("person_1") is None
-
-
-def test_gdpr_erasure_unknown_person_completes(tmp_path):
-    _, _, svc = _gdpr(tmp_path)
-    req = svc.request_erasure("ghost", requested_by="dpo", reason="x")
-    done = svc.verify_and_execute(req.request_id, req.verification_token)
-    assert done.status.value == "completed"
-    assert "No data found" in (done.error_message or "")
-
-
-def test_gdpr_erasure_persists_requests_log(tmp_path):
-    _, _, svc = _gdpr(tmp_path)
-    req = svc.request_erasure("p", requested_by="dpo", reason="x")
-    log = tmp_path / "log.jsonl"
-    assert log.exists()
-    lines = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
-    assert any(l["request_id"] == req.request_id for l in lines)
 
 
 # ---------- deep_memory ----------
@@ -364,88 +281,3 @@ def test_satisfied_cannot_regress_to_provisional():
     from vexinter.core.statemachine import VALID, ExecutionState
     assert ExecutionState.PROVISIONALLY_SATISFIED not in \
         VALID[ExecutionState.SATISFIED]
-
-
-def test_gdpr_person_index_and_requests_rebuild_from_log(tmp_path):
-    """PersonIndex + ErasureRequest survive a 'restart' via the event log."""
-    from vexinter.core.store import InMemoryEventStore
-
-    store = InMemoryEventStore()
-    index = PersonIndex(store=store, index_path=tmp_path / "idx.json")
-    index.associate_person("p1", "exec_1", task_id="t1", agent_id="a1")
-    index.associate_person("p1", "exec_2")
-    index.associate_person("p2", "exec_9")
-
-    svc = GDPRErasureService(store, index, erasure_log_path=tmp_path / "l.jsonl")
-    req = svc.request_erasure("p1", requested_by="dpo", reason="art17")
-
-    # Fresh instances on the same store + shared index file = another
-    # worker after restart. The encrypted index events need the
-    # persisted person keys, which live in the index file.
-    idx_path = tmp_path / "idx.json"
-    index2 = PersonIndex(store=store, index_path=idx_path)
-    assert index2.get_executions_for_person("p1") == {"exec_1", "exec_2"}
-    assert index2.get_executions_for_person("p2") == {"exec_9"}
-    assert index2.get_person_data("p1").task_ids == {"t1"}
-
-    svc2 = GDPRErasureService(store, index2)
-    restored = svc2.get_request(req.request_id)
-    assert restored is not None
-    assert restored.verification_token == req.verification_token
-    assert restored.status.value == "pending"
-
-    # Removal propagates through the log too
-    index2.remove_person("p2")
-    index3 = PersonIndex(store=store, index_path=idx_path)
-    assert index3.get_person_data("p2") is None
-    assert index3.get_executions_for_person("p1") == {"exec_1", "exec_2"}
-
-
-def test_gdpr_index_events_carry_no_plaintext_identity(tmp_path):
-    """gdpr_person_index / gdpr_erasure_request events must never store
-    raw person_id or execution ids: they carry an opaque ref + AES-GCM
-    blob, and erasure makes them permanently undecryptable."""
-    store = InMemoryEventStore()
-    idx_path = tmp_path / "idx.json"
-    index = PersonIndex(store=store, index_path=idx_path)
-    index.associate_person("alice@example.com", "exec_secret_1",
-                           task_id="task_secret")
-
-    svc = GDPRErasureService(store, index,
-                             erasure_log_path=tmp_path / "l.jsonl")
-    req = svc.request_erasure("alice@example.com",
-                              requested_by="dpo", reason="art17")
-
-    raw = [e.payload for e in store.query(EventQuery(
-        types={EventType.SYSTEM_CHECKPOINT}))
-        if (e.payload or {}).get("event") in
-        ("gdpr_person_index", "gdpr_erasure_request")]
-    assert raw, "expected gdpr events in the log"
-    blob = json.dumps(raw)
-    for secret in ("alice@example.com", "exec_secret_1", "task_secret"):
-        assert secret not in blob
-    # Encrypted associate events carry ref + enc, never plaintext fields.
-    assoc = [p for p in raw if p.get("op") == "associate"]
-    assert assoc and all("enc" in p and "ref" in p for p in assoc)
-
-    # Erasure destroys the key: a fresh index on the same store+file can
-    # no longer recover the person<->execution link from the log.
-    index.remove_person("alice@example.com")
-    index2 = PersonIndex(store=store, index_path=idx_path)
-    assert index2.get_person_data("alice@example.com") is None
-    assert index2.get_executions_for_person(
-        "alice@example.com") == set()
-
-    # The erasure-request log also loses the identity: the final
-    # COMPLETED record restores as a tombstone (erased:<ref>).
-    svc2 = GDPRErasureService(store, index2)
-    restored = svc2.get_request(req.request_id)
-    assert restored is not None
-    # Safe fields survive as erasure proof; identity does not.
-    assert restored.status.value == "pending"
-    assert restored.person_id.startswith("erased:")
-    assert restored.verification_token is None
-
-    # And the JSONL audit file carries the same split format.
-    lines = (tmp_path / "l.jsonl").read_text().strip().splitlines()
-    assert all("alice@example.com" not in ln for ln in lines)

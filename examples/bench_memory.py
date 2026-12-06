@@ -37,10 +37,14 @@ from types import SimpleNamespace
 
 from vexinter.core.deep_memory import DeepMemoryService, MemoryType
 from vexinter.core.events import EventDraft, EventType
-from vexinter.core.gdpr_erasure import (
-    GDPRErasureService,
-    PersonIndex,
-)
+
+try:
+    from vexinter_pro.gdpr_erasure import (
+        GDPRErasureService,
+        PersonIndex,
+    )
+except ImportError:  # vexinter-pro not installed: scenario unavailable
+    GDPRErasureService = PersonIndex = None
 from vexinter.core.memory import (
     EvidenceError,
     KnowledgeStatus,
@@ -388,6 +392,9 @@ SCENARIOS = {
     "prompt_injection":   (False, sc_prompt_injection),
     "gdpr_erasure":       (False, sc_gdpr_erasure),
 }
+
+if PersonIndex is None:
+    SCENARIOS.pop("gdpr_erasure", None)
 
 ARMS = ["naive", "vexinter"]
 
