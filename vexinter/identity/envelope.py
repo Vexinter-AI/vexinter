@@ -6,9 +6,9 @@ import time
 from datetime import datetime
 
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.mlkem import (
+    MLKEM768PublicKey,
 )
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
@@ -20,6 +20,16 @@ from pydantic import BaseModel
 
 from ..core.crypto import canonical_json
 from ..core.events import new_id, now
+from .pqc import (
+    decode_key_blob,
+    encode_key_blob,
+    generate_kem_keys,
+    generate_signing_keys,
+    private_bytes,
+    private_key_from_bytes,
+    public_bytes,
+    sign_with,
+)
 from .service import b64d, b64e
 
 _KDF_INFO = b"vexinter-envelope-v1"
@@ -65,10 +75,17 @@ class Envelope(BaseModel):
     ct: str            
     ct_hash: str
     signature: str
+    # Post-quantum extensions (absent on classical envelopes):
+    # `kem_ct` is the ML-KEM-768 encapsulation ciphertext and
+    # `pq_signature` the ML-DSA-65 signature. Both are covered by
+    # signable_material/ct_hash like every other field.
+    kem_ct: str | None = None
+    pq_signature: str | None = None
 
 
 def signable_material(env: Envelope) -> bytes:
-    return canonical_json(env.model_dump(exclude={"signature"})).encode()
+    return canonical_json(env.model_dump(
+        exclude={"signature", "pq_signature"})).encode()
 
 
 def _aad(header: MessageHeader, body_hash: str) -> bytes:
@@ -93,34 +110,40 @@ class AgentKeyMaterial:
     grace period ends, the old decryption key is discarded.
     """
 
-    def __init__(self) -> None:
-        self._sign = Ed25519PrivateKey.generate()
-        self._enc = X25519PrivateKey.generate()
-        self._previous: list[tuple[X25519PrivateKey, float]] = []
+    def __init__(self, pqc: bool = True) -> None:
+        self._sign_keys = generate_signing_keys(pqc)
+        self._enc_keys = generate_kem_keys(pqc)
+        self._previous: list[tuple[dict, float]] = []
+
+    @property
+    def _has_pqc(self) -> bool:
+        return "mldsa65" in self._sign_keys
 
     @property
     def signing_pub_b64(self) -> str:
-        return b64e(self._sign.public_key().public_bytes_raw())
+        return encode_key_blob(
+            {alg: public_bytes(k) for alg, k in self._sign_keys.items()},
+            "signing")
 
     @property
     def encryption_pub_b64(self) -> str:
-        return b64e(self._enc.public_key().public_bytes_raw())
+        return encode_key_blob(
+            {alg: public_bytes(k) for alg, k in self._enc_keys.items()},
+            "kem")
 
     @property
     def signing_priv_b64(self) -> str:
-        """Signing private key in base64 (local persistence only)."""
-        return b64e(self._sign.private_bytes(
-            serialization.Encoding.Raw,
-            serialization.PrivateFormat.Raw,
-            serialization.NoEncryption()))
+        """Signing private keys in base64 (local persistence only)."""
+        return encode_key_blob(
+            {alg: private_bytes(k) for alg, k in self._sign_keys.items()},
+            "signing")
 
     @property
     def encryption_priv_b64(self) -> str:
-        """Decryption private key in base64 (local persistence only)."""
-        return b64e(self._enc.private_bytes(
-            serialization.Encoding.Raw,
-            serialization.PrivateFormat.Raw,
-            serialization.NoEncryption()))
+        """Decryption private keys in base64 (local persistence only)."""
+        return encode_key_blob(
+            {alg: private_bytes(k) for alg, k in self._enc_keys.items()},
+            "kem")
 
     @classmethod
     def from_private_b64(cls, signing_priv_b64: str,
@@ -132,15 +155,26 @@ class AgentKeyMaterial:
         `previous` carries the grace-period decryption keys as
         [{"key": <b64>, "expires_at": <epoch>}]; expired entries are
         dropped on load, same as _decryption_keys() does at runtime.
+        Both raw (legacy classical) and versioned JSON key blobs are
+        accepted.
         """
         km = cls.__new__(cls)
-        km._sign = Ed25519PrivateKey.from_private_bytes(b64d(signing_priv_b64))
-        km._enc = X25519PrivateKey.from_private_bytes(b64d(encryption_priv_b64))
+        km._sign_keys = {
+            alg: private_key_from_bytes(alg, raw)
+            for alg, raw in decode_key_blob(
+                signing_priv_b64, "signing").items()}
+        km._enc_keys = {
+            alg: private_key_from_bytes(alg, raw)
+            for alg, raw in decode_key_blob(
+                encryption_priv_b64, "kem").items()}
         km._previous = []
         t = time.time()
         for item in previous or []:
             try:
-                k = X25519PrivateKey.from_private_bytes(b64d(item["key"]))
+                keys = {
+                    alg: private_key_from_bytes(alg, raw)
+                    for alg, raw in decode_key_blob(
+                        item["key"], "kem").items()}
                 exp = float(item["expires_at"])
             except Exception as e:  # noqa: BLE001 - corrupt entry: skip it
                 import logging
@@ -148,52 +182,60 @@ class AgentKeyMaterial:
                     "skipping corrupt previous key entry: %s", e)
                 continue
             if exp > t:
-                km._previous.append((k, exp))
+                km._previous.append((keys, exp))
         return km
 
     def previous_keys_serialized(self) -> list[dict]:
         """Grace-period decryption keys in persistable form."""
         return [{
-            "key": b64e(k.private_bytes(
-                serialization.Encoding.Raw,
-                serialization.PrivateFormat.Raw,
-                serialization.NoEncryption())),
+            "key": encode_key_blob(
+                {alg: private_bytes(k) for alg, k in keys.items()}, "kem"),
             "expires_at": h,
-        } for k, h in self._previous]
+        } for keys, h in self._previous]
 
     def sign(self, data: bytes) -> str:
-        return b64e(self._sign.sign(data))
+        """Classical (Ed25519) signature, kept for API request auth."""
+        return b64e(self._sign_keys["ed25519"].sign(data))
+
+    def sign_all(self, data: bytes) -> dict[str, str]:
+        """Signs `data` with every signing key present, b64 per alg."""
+        return sign_with(self._sign_keys, data)
 
     def successor(self, grace_s: float = 900.0) -> AgentKeyMaterial:
         """New keys that inherit, for `grace_s` seconds, the decryption keys
         of this one (and any previous ones still valid)."""
-        rotated = AgentKeyMaterial()
+        rotated = AgentKeyMaterial(pqc=self._has_pqc)
         t = time.time()
-        rotated._previous = ([(self._enc, t + grace_s)]
+        rotated._previous = ([(dict(self._enc_keys), t + grace_s)]
                            + [(k, h) for k, h in self._previous if h > t])
         return rotated
 
-    def _decryption_keys(self) -> list[X25519PrivateKey]:
+    def _decryption_keys(self) -> list[dict]:
         t = time.time()
         self._previous = [(k, h) for k, h in self._previous if h > t]
-        return [self._enc] + [k for k, _ in self._previous]
+        return [self._enc_keys] + [k for k, _ in self._previous]
 
     @staticmethod
-    def _open(enc_key: X25519PrivateKey, env: Envelope) -> bytes:
-        """E2E decryption: ECDH(private key, ephemeral public) → HKDF → AES-GCM."""
-        shared = enc_key.exchange(
+    def _open(enc_keys: dict, env: Envelope) -> bytes:
+        """E2E decryption: ECDH + optional ML-KEM decapsulation → HKDF
+        over the concatenated shared secrets → AES-GCM."""
+        shared = enc_keys["x25519"].exchange(
             X25519PublicKey.from_public_bytes(b64d(env.eph_pub)))
+        if env.kem_ct:
+            if "mlkem768" not in enc_keys:
+                raise InvalidTag("envelope requires ML-KEM-768 key")
+            shared += enc_keys["mlkem768"].decapsulate(b64d(env.kem_ct))
         key = HKDF(algorithm=hashes.SHA256(), length=32,
                    salt=b64d(env.nonce), info=_KDF_INFO).derive(shared)
         return AESGCM(key).decrypt(b64d(env.nonce), b64d(env.ct),
                                    _aad(env.header, env.body_hash))
 
     def decrypt_body(self, env: Envelope) -> bytes:
-        last_err: InvalidTag | None = None
+        last_err: Exception | None = None
         for k in self._decryption_keys():
             try:
                 return self._open(k, env)
-            except InvalidTag as e:
+            except (InvalidTag, ValueError, KeyError) as e:
                 last_err = e
         if last_err is None:
             raise InvalidTag("no decryption keys")
@@ -212,9 +254,18 @@ def build_envelope_for(recipient_enc_pub_b64: str, *, sender_keys,
     """
     pt = plaintext.encode() if isinstance(plaintext, str) else plaintext
     nonce = os.urandom(12)
+    recipient_kem = decode_key_blob(recipient_enc_pub_b64, "kem")
     eph = X25519PrivateKey.generate()
     shared = eph.exchange(
-        X25519PublicKey.from_public_bytes(b64d(recipient_enc_pub_b64)))
+        X25519PublicKey.from_public_bytes(recipient_kem["x25519"]))
+    kem_ct: str | None = None
+    if "mlkem768" in recipient_kem:
+        # Hybrid KEM: ML-KEM-768 encapsulation adds a PQ shared secret
+        # on top of X25519 ECDH; the HKDF input is their concatenation.
+        ss_pq, ct_pq = MLKEM768PublicKey.from_public_bytes(
+            recipient_kem["mlkem768"]).encapsulate()
+        shared += ss_pq
+        kem_ct = b64e(ct_pq)
     key = HKDF(algorithm=hashes.SHA256(), length=32, salt=nonce,
                info=_KDF_INFO).derive(shared)
     body_hash = sha256_b(pt)
@@ -227,8 +278,10 @@ def build_envelope_for(recipient_enc_pub_b64: str, *, sender_keys,
     env = Envelope(header=header, body_hash=body_hash,
                   eph_pub=b64e(eph.public_key().public_bytes_raw()),
                   nonce=b64e(nonce), ct=b64e(ct), ct_hash=sha256_b(ct),
-                  signature="")
-    env.signature = sender_keys.sign(signable_material(env))
+                  signature="", kem_ct=kem_ct)
+    sigs = sender_keys.sign_all(signable_material(env))
+    env.signature = sigs["ed25519"]
+    env.pq_signature = sigs.get("mldsa65")
     return env
 
 

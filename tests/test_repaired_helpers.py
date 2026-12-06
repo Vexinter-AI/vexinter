@@ -209,10 +209,12 @@ def test_agent_key_store_roundtrip(tmp_path):
         Ed25519PublicKey,
     )
 
+    from vexinter.identity.pqc import decode_key_blob
     from vexinter.identity.service import b64d
     sig = km2.sign(b"payload")
-    Ed25519PublicKey.from_public_bytes(b64d(km.signing_pub_b64)).verify(
-        b64d(sig), b"payload")
+    Ed25519PublicKey.from_public_bytes(
+        decode_key_blob(km.signing_pub_b64, "signing")["ed25519"]
+    ).verify(b64d(sig), b"payload")
 
     assert store.load_keys("unknown") is None
 

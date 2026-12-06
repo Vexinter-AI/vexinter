@@ -5,12 +5,11 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Literal
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from pydantic import BaseModel
 
 from ..core.events import EventDraft, EventType, new_id, now
 from ..core.store import InMemoryEventStore
+from .pqc import decode_key_blob, public_key_from_bytes
 
 
 class IdentityError(Exception): ...
@@ -209,10 +208,14 @@ class IdentityService:
     @staticmethod
     def _check_public_keys(signing_pub: str, encryption_pub: str) -> None:
         """A malformed public key cannot enter the registry: it would make
-        that credential's authentication fail on every request."""
+        that credential's authentication fail on every request. Accepts
+        legacy raw base64 keys and versioned composite blobs (hybrid
+        PQC); every advertised algorithm must parse."""
         try:
-            Ed25519PublicKey.from_public_bytes(b64d(signing_pub))
-            X25519PublicKey.from_public_bytes(b64d(encryption_pub))
+            for alg, raw in decode_key_blob(signing_pub, "signing").items():
+                public_key_from_bytes(alg, raw)
+            for alg, raw in decode_key_blob(encryption_pub, "kem").items():
+                public_key_from_bytes(alg, raw)
         except Exception as e:
             raise IdentityError(f"invalid public key: {e}") from e
 

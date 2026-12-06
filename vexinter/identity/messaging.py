@@ -5,11 +5,11 @@ from enum import Enum
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..core.events import Event, EventDraft, EventType, now
 from ..core.store import EventQuery
 from .envelope import Envelope, sha256_b, signable_material
+from .pqc import verify_signatures
 from .service import IdentityError, b64d
 
 # Bounds for in-memory caches: the log is authoritative, these only
@@ -49,8 +49,7 @@ def verify_envelope(env: Envelope, cred) -> None:
         raise Rejection(RejectionReason.BINDING_MISMATCH,
                         "the credential does not belong to the declared sender")
     try:
-        Ed25519PublicKey.from_public_bytes(b64d(cred.signing_pub)).verify(
-            b64d(env.signature), signable_material(env))
+        verify_signatures(env, cred.signing_pub, signable_material(env))
     except (InvalidSignature, ValueError):
         raise Rejection(RejectionReason.BAD_SIGNATURE)
     if sha256_b(b64d(env.ct)) != env.ct_hash:
@@ -201,10 +200,9 @@ class MessageService:
                 or cred.instance_id != env.header.from_instance):
             raise Rejection(RejectionReason.BINDING_MISMATCH,
                             "the credential does not belong to the declared sender")
-        pub = Ed25519PublicKey.from_public_bytes(b64d(cred.signing_pub))
         try:
-            pub.verify(b64d(env.signature), signable_material(env))
-        except InvalidSignature:
+            verify_signatures(env, cred.signing_pub, signable_material(env))
+        except (InvalidSignature, ValueError):
             raise Rejection(RejectionReason.BAD_SIGNATURE)
         if sha256_b(b64d(env.ct)) != env.ct_hash:
             raise Rejection(RejectionReason.TAMPERING, "ct_hash does not match")
