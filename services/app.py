@@ -302,6 +302,12 @@ class NotifyAgentsBody(BaseModel):
     message_type: str = "notification"
 
 
+class ConditionTemplateBody(BaseModel):
+    template_id: str
+    condition: dict
+    description: str = ""
+
+
 def _adapter_allowed_prefixes() -> tuple[str, ...]:
     """First-party namespaces plus any extra prefixes the operator
     explicitly allows via VEXINTER_ADAPTER_PREFIXES (comma-separated).
@@ -545,6 +551,7 @@ def make_app(
         except ImportError:
             pass
 
+    _keyring_state = "none"
     keyring_dir = os.environ.get("VEXINTER_KEYRING_DIR")
     if keyring_dir:
         from vexinter.privacy import InMemoryKeyRing, PrivacyStore
@@ -560,15 +567,31 @@ def make_app(
                         "persistent keyring requires the vexinter-pro "
                         "package to be installed") from e
                 store = PrivacyStore(store, FileKeyRing(keyring_dir))
-            else:
+            elif os.environ.get("VEXINTER_ALLOW_VOLATILE_KEYS") == "1":
                 logging.getLogger(__name__).warning(
                     "VEXINTER_KEYRING_DIR set but the %s plan does not "
-                    "include a persistent keyring: using in-memory keys "
-                    "(they are lost on restart, effectively crypto-"
-                    "shredding the store). Upgrade for encrypted "
-                    "memory that survives restarts.",
+                    "include a persistent keyring: "
+                    "VEXINTER_ALLOW_VOLATILE_KEYS=1 accepted volatile "
+                    "in-memory keys (they are lost on restart, "
+                    "effectively crypto-shredding the store).",
                     _instance_plan(license_client, dev_mode))
                 store = PrivacyStore(store, InMemoryKeyRing())
+            else:
+                raise RuntimeError(
+                    "VEXINTER_KEYRING_DIR is set but the "
+                    f"{_instance_plan(license_client, dev_mode)} plan "
+                    "does not include a persistent keyring. Refusing "
+                    "to fall back to volatile in-memory keys (they are "
+                    "lost on restart, effectively crypto-shredding "
+                    "the store). Upgrade to a plan with persistent "
+                    "keyrings, or set VEXINTER_ALLOW_VOLATILE_KEYS=1 "
+                    "to accept volatile keys explicitly.")
+    _ring = getattr(store, "_ring", None)
+    if _ring is not None:
+        _keyring_state = (
+            "persistent"
+            if _ring.__class__.__module__.startswith("vexinter_pro")
+            else "volatile")
     from vexinter.core.multitenancy import TenantContext, TenantService
 
     # Outbound notifications: noteworthy store events are fanned out to
@@ -815,10 +838,13 @@ def make_app(
             f"{hashlib.sha256(body).hexdigest()}|{ts_h}|{seq_h}"
         )
         try:
-            Ed25519PublicKey.from_public_bytes(b64d(cred.signing_pub or "")).verify(
+            from vexinter.identity.pqc import decode_key_blob
+            _sign_pubs = decode_key_blob(cred.signing_pub or "", "signing")
+            Ed25519PublicKey.from_public_bytes(
+                _sign_pubs["ed25519"]).verify(
                 b64d(sig or ""), material.encode()
             )
-        except (InvalidSignature, ValueError):
+        except (InvalidSignature, ValueError, KeyError):
             raise HTTPException(401, "invalid signature")
         try:
             if abs(time.time() - float(ts_h or "")) > MAX_SKEW_S:
@@ -1847,30 +1873,54 @@ def make_app(
 
     _gdpr_index: Any = None
     _gdpr: Any = None
+    _gdpr_state = "unavailable"
     if _gdpr_mod is not None:
         # The person index and erasure requests are event-sourced:
         # they rebuild from the log on restart, so they work across
-        # workers.
+        # workers. Without a shared index path the index keys are
+        # per-process and the index cannot be rebuilt, so the
+        # endpoints are disabled rather than serve non-durable
+        # compliance state.
         _gdpr_index_path = os.environ.get("VEXINTER_GDPR_INDEX_PATH")
-        if not _gdpr_index_path:
-            logging.getLogger(__name__).warning(
-                "VEXINTER_GDPR_INDEX_PATH is not set: person-index and "
-                "erasure-request events are encrypted but their keys are "
-                "per-process, so the index cannot be rebuilt after a "
-                "restart. Set VEXINTER_GDPR_INDEX_PATH (shared across "
-                "workers) for a durable GDPR index.")
-        _gdpr_index = _gdpr_mod.PersonIndex(
-            store=rt.store,
-            index_path=_gdpr_index_path or None)
-        _gdpr = _gdpr_mod.GDPRErasureService(
-            rt.store, _gdpr_index,
-            erasure_log_path=os.environ.get("VEXINTER_GDPR_LOG_PATH") or None,
-            eraser=rt.store.erase if hasattr(rt.store, "erase") else None)
+        if not _gdpr_index_path and os.environ.get(
+                "VEXINTER_ALLOW_VOLATILE_GDPR_INDEX") != "1":
+            logging.getLogger(__name__).error(
+                "VEXINTER_GDPR_INDEX_PATH is not set: GDPR erasure "
+                "endpoints are DISABLED because the person-index "
+                "keys would be per-process and the index could not "
+                "be rebuilt after a restart. Set "
+                "VEXINTER_GDPR_INDEX_PATH (shared across workers) "
+                "for a durable GDPR index, or set "
+                "VEXINTER_ALLOW_VOLATILE_GDPR_INDEX=1 to serve a "
+                "volatile index explicitly.")
+            _gdpr_state = "disabled:missing-index-path"
+        else:
+            if not _gdpr_index_path:
+                logging.getLogger(__name__).warning(
+                    "VEXINTER_ALLOW_VOLATILE_GDPR_INDEX=1: serving a "
+                    "per-process GDPR index that cannot be rebuilt "
+                    "after a restart.")
+                _gdpr_state = "volatile-index"
+            else:
+                _gdpr_state = "durable"
+            _gdpr_index = _gdpr_mod.PersonIndex(
+                store=rt.store,
+                index_path=_gdpr_index_path or None)
+            _gdpr = _gdpr_mod.GDPRErasureService(
+                rt.store, _gdpr_index,
+                erasure_log_path=os.environ.get(
+                    "VEXINTER_GDPR_LOG_PATH") or None,
+                eraser=rt.store.erase
+                if hasattr(rt.store, "erase") else None)
 
     def _require_gdpr():
         if _gdpr is None or _gdpr_index is None:
-            raise HTTPException(
-                403, "GDPR erasure requires the vexinter-pro package")
+            detail = (
+                "GDPR erasure is disabled: VEXINTER_GDPR_INDEX_PATH "
+                "is not set (see startup log)"
+                if _gdpr_mod is not None else
+                "GDPR erasure requires the vexinter-pro package")
+            raise HTTPException(403, detail)
 
     @app.post("/v1/gdpr/index", dependencies=[Depends(require_admin)])
     def gdpr_index_backfill():
@@ -1929,6 +1979,27 @@ def make_app(
         return {"requests": [
             r.model_dump(mode="json")
             for r in _gdpr.list_requests(person_id)]}
+
+    @app.get("/v1/compliance/posture",
+             dependencies=[Depends(require_admin)])
+    def compliance_posture():
+        """Effective compliance posture of this deployment: what is
+        durable vs per-process. Check before audits or when scaling
+        out; anything reported per-process or volatile does not
+        survive restarts or multi-worker replication."""
+        return {
+            "version": _pkg_version(),
+            "plan": _instance_plan(license_client, dev_mode),
+            "store_backend": "postgres" if _is_pg else "memory",
+            "keyring": _keyring_state,
+            "gdpr_erasure": _gdpr_state,
+            "budget_guardrails": (
+                "shared" if _is_pg else "per-process"),
+            "tenant_quotas": (
+                "postgres" if _is_pg else "per-process"),
+            "anti_replay": (
+                "postgres" if _is_pg else "per-process"),
+        }
 
     @app.get("/v1/events")
     def query_events(
@@ -2466,14 +2537,9 @@ def make_app(
     # allowed_condition_templates) must verify tasks against one of
     # these instead of authoring free-form conditions.
 
-    class _ConditionTemplateBody(BaseModel):
-        template_id: str
-        condition: dict
-        description: str = ""
-
     @app.post("/v1/admin/condition-templates",
               dependencies=[Depends(require_admin)])
-    def condition_template_register(b: _ConditionTemplateBody):
+    def condition_template_register(b: ConditionTemplateBody):
         try:
             return rt.condition_templates.register(
                 b.template_id, b.condition, b.description)
