@@ -267,11 +267,24 @@ export interface MemoryBlock {
   episodes: MemoryEpisode[];
 }
 
+/** Post-quantum key material (ML-DSA-65 signing + ML-KEM-768 KEM).
+ * Private keys are stored as JWK JSON strings so the material stays
+ * serializable; the public halves travel inside the composite key
+ * blobs (`signing_pub_blob`/`kem_pub_blob`) registered with the service. */
+export interface PqcKeyMaterial {
+  signing_priv_jwk: string;
+  kem_priv_jwk: string;
+  signing_pub_blob: string;
+  kem_pub_blob: string;
+}
+
 export interface AgentKeyMaterial {
   signing_priv: Uint8Array;
   signing_pub: Uint8Array;
   encryption_priv: Uint8Array;
   encryption_pub: Uint8Array;
+  /** Present when the material was generated with post-quantum keys. */
+  pqc?: PqcKeyMaterial;
   credential_id?: string;
   instance_id?: string;
   agent_id?: string;
@@ -285,8 +298,11 @@ export interface Credential {
   credential_id: string;
   agent_id: string;
   instance_id: string;
-  signing_pub: Uint8Array;
-  encryption_pub: Uint8Array;
+  /** Key encoding as stored by the service: raw base64 (classical) or
+   * the composite {"v":1,"keys":{...}} blob (PQC). The API returns the
+   * string form; decodeKeyBlob accepts both. */
+  signing_pub: Uint8Array | string;
+  encryption_pub: Uint8Array | string;
   issued_at: string;
   expires_at: string;
   revoked_at?: string;
@@ -320,6 +336,10 @@ export interface Envelope {
   ct: string;
   ct_hash: string;
   signature: string;
+  /** ML-KEM-768 encapsulation ciphertext (hybrid envelopes only). */
+  kem_ct?: string | null;
+  /** ML-DSA-65 signature over the same signable material (hybrid only). */
+  pq_signature?: string | null;
 }
 
 export interface EnvelopeHeader {
