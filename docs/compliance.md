@@ -88,12 +88,20 @@ infrastructure:
   - **Persistent encrypted memory**: Community gets the in-memory
     privacy store (volatile keys, lost on restart). `VEXINTER_KEYRING_DIR`
     only produces a persistent `FileKeyRing` on paid plans; the class
-    lives in the `vexinter-pro` package (`vexinter_pro.privacy`).
+    lives in the `vexinter-pro` package (`vexinter_pro.privacy`). On
+    plans without persistent keyrings the service refuses to start
+    rather than silently degrade to volatile keys; the downgrade is
+    still possible explicitly via `VEXINTER_ALLOW_VOLATILE_KEYS=1`.
   - **GDPR erasure endpoints** (`/v1/privacy/erase`, `/v1/gdpr/*`):
     paid plans only, they return 403 on Community. The `/v1/gdpr/*`
     endpoints additionally require the `vexinter-pro` package to be
     installed on the server; without it they return 403 even on paid
-    plans.
+    plans. They also require `VEXINTER_GDPR_INDEX_PATH`: without a
+    shared index path the person-index keys would be per-process and
+    could not be rebuilt after a restart, so the endpoints are
+    disabled (403) rather than serve non-durable compliance state.
+    `VEXINTER_ALLOW_VOLATILE_GDPR_INDEX=1` re-enables them explicitly
+    for development.
   - **Per-task token ceiling**: Community executions are capped at
     `VEXINTER_COMMUNITY_MAX_TOKENS` (default 50,000); paid plans get
     the higher default and custom budgets.
@@ -163,8 +171,9 @@ requests restore as `erased:<ref>` tombstones.
 shared by all workers. It holds the index *and* the per-person keys, so
 treat it like `VEXINTER_KEYRING_DIR`: durable, access-controlled, and
 excluded from backups (a backup of the index file restores the keys
-and defeats erasure). Without it the index works in-memory but cannot
-be rebuilt after a restart.
+and defeats erasure). It is mandatory, not optional: without it the
+`/v1/gdpr/*` endpoints are disabled (403) because a per-process index
+cannot be rebuilt after a restart or shared across workers.
 
 **Erasure limitations (read before relying on this for compliance):**
 erasure is crypto-shredding, ciphertext stays in the append-only
@@ -192,6 +201,24 @@ X25519 ephemeral-static ECDH for message encryption, AES-256-GCM for
 all symmetric payload encryption, HKDF/PBKDF2 for key derivation and
 SHA-256 for the audit hash chain.
 
+Hybrid post-quantum mode is implemented: `AgentKeyMaterial` generates
+ML-DSA-65 and ML-KEM-768 keys alongside the classical pair by default
+(`pqc=False` for classical-only). Credentials and key blobs are
+self-describing versioned JSON carrying every advertised algorithm;
+envelopes carry an ML-KEM-768 encapsulation ciphertext (`kem_ct`) and
+an ML-DSA-65 signature (`pq_signature`) next to the classical fields.
+Verification requires EVERY algorithm the credential advertises, so a
+hybrid credential cannot be satisfied by a classical-only signature.
+Classical credentials and envelopes remain fully interoperable: a
+single raw base64 key decodes as the legacy algorithm, and a
+classical-only recipient still receives classical KEM envelopes from
+hybrid senders. The TypeScript SDK (`@vexinter-ai/sdk`) implements
+the same hybrid mode on top of Node's OpenSSL 3.5 PQC primitives:
+`createAgentKeyMaterial()` generates ML-DSA-65/ML-KEM-768 keys by
+default (`{ pqc: false }` for classical-only on older runtimes),
+produces identical key blobs and hybrid envelopes, and verifies every
+advertised algorithm. Interop in both directions is covered by tests.
+
 Against a cryptographically relevant quantum computer (CRQC):
 
 - **Symmetric primitives are unaffected in practice.** Grover's
@@ -212,13 +239,14 @@ Against a cryptographically relevant quantum computer (CRQC):
 
 Migration posture: NIST's finalized standards (FIPS 203 ML-KEM for
 key establishment, FIPS 204 ML-DSA for signatures, FIPS 205 SLH-DSA as
-hash-based backup) are the targets. Vexinter's credential and envelope
-formats currently pin Ed25519/X25519 without algorithm identifiers, so
-the planned path is hybrid-first: X25519+ML-KEM-768 for envelopes and
-Ed25519+ML-DSA for credentials, then PQC-only once classical schemes
-are retired. TLS is outside this layer: it is the operator's reverse
-proxy or hosting provider's edge, where hybrid PQC TLS is already
-rolling out.
+hash-based backup) are the targets, provided natively by the pinned
+`cryptography` release (ML-KEM-768/1024, ML-DSA-44/65/87). The hybrid
+layer above is the first step; remaining work is PQC-only mode once
+classical schemes are retired, SLH-DSA as a hash-based backup for
+long-term signatures, and algorithm identifiers on the remaining
+pinned formats (request signatures, checkpoint anchors). TLS is
+outside this layer: it is the operator's reverse proxy or hosting
+provider's edge, where hybrid PQC TLS is already rolling out.
 
 ---
 
@@ -281,3 +309,17 @@ consolidated in **Production architecture and responsibility**
 Postgres persistence, multi-node messaging constraints and secret
 handling each appear there as explicit matrix rows; that document is
 the canonical checklist for production self-hosted deployments.
+
+## Compliance posture endpoint
+
+`GET /v1/compliance/posture` (admin token) reports the effective
+posture of a running deployment: event-store backend, keyring
+persistence (`persistent`/`volatile`/`none`), GDPR index durability
+(`durable`/`volatile-index`/`disabled:missing-index-path`/
+`unavailable`), resolved plan, and which guardrails (budget tracking,
+tenant quotas, anti-replay sequence state) are shared via Postgres or
+per-process. Compliance-relevant misconfigurations fail closed: the
+service refuses to start or the affected endpoints return 403 rather
+than silently serve non-durable state. The posture endpoint is the
+machine-readable way to verify the effective state during audits and
+after deploys.
