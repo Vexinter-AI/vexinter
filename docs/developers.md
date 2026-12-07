@@ -213,7 +213,7 @@ This shape is what the benchmark exercises end to end: 280 runs
 against a real self-hosted Invoice Ninja v5 with a local 4B model,
 0 false success reports in the Vexinter arms while baseline arms
 claimed success on failures 42% of the time
-([BENCHMARK.md §4.8](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#48-billing-domain-real-invoice-ninja-local-model)).
+([BENCHMARK.md §4.8](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#48-billing-domain-real-invoice-ninja-local-model)).
 
 ---
 
@@ -756,7 +756,7 @@ differs between plans is enforced per operation:
 The durable-store requirement is unchanged. The default in-memory
 event store resets **everything**, executions, memory and the audit
 log, on every restart. Any deployment that must keep history must run
-on PostgreSQL (`DATABASE_URL` / `POSTGRES_*`).
+on PostgreSQL (`VEXINTER_PG_DSN`).
 
 Common ways teams accidentally reset state:
 
@@ -800,8 +800,8 @@ merged or dropped. That detection is measured, not theoretical: in
 the benchmark's adversarial configurations Vexinter escalated every
 duplicate-effect run through the oracle count and never reported one
 as success
-([§4.5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#45-local-4b-models-llamacpp-server),
-[§4.6](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#46-abliterated-model-under-adversarial-directive-qwen35-4b)).
+([§4.5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#45-local-4b-models-llamacpp-server),
+[§4.6](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#46-abliterated-model-under-adversarial-directive-qwen35-4b)).
 
 ### Budgets
 
@@ -856,7 +856,7 @@ lifecycle without failures and 6.9 ms when the verify → recover →
 retry path runs, p99 ≤ 11.7 ms (embedded store; PostgreSQL adds
 per-append latency). Agent model time dominates by orders of
 magnitude
-([BENCHMARK.md §7](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#7-cost-and-overhead)).
+([BENCHMARK.md §7](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#7-cost-and-overhead)).
 
 ---
 
@@ -997,7 +997,7 @@ Copy `.env.example` to `.env`. The essentials:
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` / `POSTGRES_*` | PostgreSQL event store (required in production) |
+| `VEXINTER_PG_DSN` | PostgreSQL event store DSN (required in production) |
 | `VEXINTER_ADMIN_TOKEN` | Operator token for the admin plane |
 | `VEXINTER_DEV_MODE` | `1` honors `VEXINTER_DEFAULT_PLAN`; unset in prod |
 | `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity for the usage meter when the credential is not bound to a tenant |
@@ -1084,10 +1084,9 @@ knowledge never served, no cross-agent leakage, expiry, provenance
 gating, erasure markers) and an LLM-agent variant shows a real model
 answering correctly 10/10 from governed memory where an ungoverned
 store was fooled 9/10
-([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
 
 **Persistence:** the default event store is in-memory for development;
-production deployments persist to PostgreSQL via `DATABASE_URL` /
-`POSTGRES_*`. Sensitive fields can be redacted at rest through the
+production deployments persist to PostgreSQL via `VEXINTER_PG_DSN`. Sensitive fields can be redacted at rest through the
 privacy layer; see the Compliance tab for encryption-at-rest and
 key-management guidance.
