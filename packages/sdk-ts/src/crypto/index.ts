@@ -14,7 +14,6 @@ import {
   createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, randomUUID, webcrypto,
 } from 'node:crypto';
 import {
-  decodeKeyBlob,
   encodeKeyBlob,
   generatePqcKemKeys,
   generatePqcSigningKeys,

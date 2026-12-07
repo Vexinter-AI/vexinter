@@ -104,7 +104,7 @@ export function decodeKeyBlob(input: string | Uint8Array, group: KeyGroup): Reco
   if (isKeyBlob(text)) {
     let doc: { v?: number; keys?: Record<string, string> };
     try {
-      doc = JSON.parse(text);
+      doc = JSON.parse(text) as { v?: number; keys?: Record<string, string> };
     } catch (e) {
       throw new Error(`malformed key blob: ${(e as Error).message}`);
     }
@@ -198,7 +198,7 @@ export function generatePqcKemKeys(): PqcKemKeys {
 
 /** ML-DSA-65 signature over `data`. */
 export function pqcSign(privJwkJson: string, data: Uint8Array): Uint8Array {
-  const key = jwkToKeyObject(JSON.parse(privJwkJson), 'private');
+  const key = jwkToKeyObject(JSON.parse(privJwkJson) as Record<string, unknown>, 'private');
   return new Uint8Array(nodeSign(null, Buffer.from(data), key));
 }
 
@@ -225,6 +225,6 @@ export function kemEncapsulate(pubRaw: Uint8Array): { sharedSecret: Uint8Array; 
 
 /** ML-KEM-768 decapsulation with a private JWK. */
 export function kemDecapsulate(privJwkJson: string, ciphertext: Uint8Array): Uint8Array {
-  const key = jwkToKeyObject(JSON.parse(privJwkJson), 'private');
-  return new Uint8Array(decapsulateFn!(key, Buffer.from(ciphertext)) as Uint8Array);
+  const key = jwkToKeyObject(JSON.parse(privJwkJson) as Record<string, unknown>, 'private');
+  return new Uint8Array(decapsulateFn!(key, Buffer.from(ciphertext)));
 }
