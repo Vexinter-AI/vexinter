@@ -248,6 +248,27 @@ pinned formats (request signatures, checkpoint anchors). TLS is
 outside this layer: it is the operator's reverse proxy or hosting
 provider's edge, where hybrid PQC TLS is already rolling out.
 
+Threat landscape update (2026-12): on December 5, 2026 OpenAI and
+Anthropic published a joint statement reporting that unreleased models
+had independently discovered weaknesses in the underlying mathematics
+of part of the cryptography protecting the internet. The companies
+state the weaknesses always existed, are unrelated to the NIST
+post-quantum standards (which use different mathematical principles
+and are explicitly unaffected), and are not an immediate threat to
+the public; details remain restricted pending government-coordinated
+disclosure. The US government referenced the discoveries in a
+December 2 announcement urging accelerated migration to
+post-quantum cryptography (the NSA has advised this migration for
+several years) and noting that adversaries may already be harvesting
+encrypted data for later decryption. For
+Vexinter deployments this reinforces two priorities: the hybrid layer
+already routes signatures and key establishment through the NIST PQC
+standards named as unaffected, and the remaining classical-only
+surfaces (request signatures, checkpoint anchors) are the next
+candidates for algorithm identifiers. It also strengthens the case
+for SLH-DSA on long-lived signatures such as license documents and
+anchors, where a future break would be unrecoverable.
+
 ---
 
 ## Secure agent-to-agent messaging
