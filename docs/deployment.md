@@ -1,4 +1,4 @@
-# Production & Responsability
+# Production & Responsibility
 
 Every trust boundary in a Vexinter deployment, in one place: what the
 system protects cryptographically, and what your infrastructure must
@@ -40,7 +40,7 @@ encryption as your responsibility. Concrete options:
 
 - **Bare-metal / own Linux server:** LUKS on the volume that hosts
   the Postgres data directory. `cryptsetup` on the data partition,
-  mount it, point `PGDATA`/`DATABASE_URL` at the unlocked mount, and
+  mount it, point `PGDATA` at the data directory and configure `VEXINTER_PG_DSN` to it, and
   add the volume to your boot/unlock runbook. Full-disk encryption
   (LUKS over LVM) is the stronger variant if the whole host is
   dedicated to Vexinter.
@@ -166,7 +166,7 @@ over `env_file`; a single-host `.env` is acceptable for development.
 - **State durability.** The default in-memory event store resets
   executions, memory, counters and the audit log on every restart.
   Any deployment that must keep history must run on PostgreSQL
-  (`DATABASE_URL` / `POSTGRES_*`) on a **persistent volume**, never
+  (`VEXINTER_PG_DSN`) on a **persistent volume**, never
   ephemeral storage. Common ways teams accidentally reset state:
   CI/CD pipelines that recreate the Postgres container on every
   deploy, stateless pods with the database on `emptyDir`, and

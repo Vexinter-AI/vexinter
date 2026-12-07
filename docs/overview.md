@@ -53,8 +53,8 @@ And where a claim could be measured, it was. The benchmark ran
 ~3,000 agent executions across 4 local models and 3 domains, plus
 deterministic conformance suites for messaging and memory, with a
 hash-chained trace behind every Vexinter-arm run you can re-verify
-yourself ([BENCHMARK.md](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md),
-[what is and is not claimed](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
+yourself ([BENCHMARK.md](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md),
+[what is and is not claimed](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
 The numbers cited below come from it.
 
 ### What Vexinter is designed to provide
@@ -67,8 +67,8 @@ The numbers cited below come from it.
   you authored. Measured: **0 false success reports in 1,484
   completed Vexinter-arm runs**, while unprotected arms reported
   success on real failures 24–42% of the time, up to 70% under an
-  attacker directive ([§4](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#results-at-a-glance),
-  [§9](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
+  attacker directive ([§4](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#results-at-a-glance),
+  [§9](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
 - **Claimed data can never prove anything.** Fields under `steps` or
   tool-reported data are the agent's own narrative: they always
   evaluate to `inconclusive`/`not_independent`, never `met`. Only
@@ -87,7 +87,7 @@ The numbers cited below come from it.
   records remain in the log after erasure: the content is gone, the
   proof that the system behaved correctly is not. The memory
   conformance suite exercises this path, documented residue
-  included ([§5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+  included ([§5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
 - **Encryption has forward secrecy, with stated limits.** Message
   bodies use ephemeral-static ECDH: past messages stay safe if an
   ephemeral key is later disclosed, but not against compromise of
@@ -98,7 +98,7 @@ The numbers cited below come from it.
   audited, where an encrypt-and-send channel accepted 35 of them.
   With a real model facing the inbox, injected instructions executed
   0/10 times through the governed channel versus 8/10 unfiltered
-  ([§5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+  ([§5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
 - **Plan features are enforced by signed licenses, not by local
   counters.** Feature gates resolve from a license document signed
   by Vexinter's key; local state cannot unlock a paid plan.
@@ -152,7 +152,7 @@ rather than silently merging it.
 The governance overhead itself is small: a median of 3.0–6.9 ms per
 task lifecycle (p99 ≤ 11.7 ms) in the embedded store, while agent
 runs are dominated by tens of seconds of model time
-([§7](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#7-cost-and-overhead)).
+([§7](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#7-cost-and-overhead)).
 The budget that matters is how often you verify, not what each
 check costs.
 
@@ -190,18 +190,18 @@ exactly this case.
 
 See the [pricing section](https://vexinter.com/#pricing) for current
 plans, [Terms of Service](https://vexinter.com/terms) for the
-commercial agreement, and [LICENSE-COMMUNITY.md](https://github.com/Vexinter-AI/vexinter/blob/public-release/LICENSE-COMMUNITY.md)
+commercial agreement, and [LICENSE-COMMUNITY.md](https://github.com/Vexinter-AI/vexinter/blob/HEAD/LICENSE-COMMUNITY.md)
 for the community license text.
 
 ## Versioning
 
-The current release line is **0.6.x**: until 1.0, minor releases can
+The current release line is **0.7.x**: until 1.0, minor releases can
 include breaking changes, so pin your version and read the changelog
 before upgrading. The changelog is the GitHub Releases page of the
 repository.
 
 ## Support
 
-- Security issues: see [SECURITY.md](https://github.com/Vexinter-AI/vexinter/blob/public-release/SECURITY.md).
+- Security issues: see [SECURITY.md](https://github.com/Vexinter-AI/vexinter/blob/HEAD/SECURITY.md).
 - Questions: `support@vexinter.com`.
 - Product feedback or bug reports: [vexinter.com/feedback](https://vexinter.com/feedback).

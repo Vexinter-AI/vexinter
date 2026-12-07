@@ -2,14 +2,14 @@
 
 ## Supported Versions
 
-Vexinter is pre-1.0 software released under the Fair Source License (see
+Vexinter is pre-1.0 software released under the Vexinter Community License (see
 `LICENSE-COMMUNITY.md`). Security fixes are applied to the latest release on
 the default branch.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.6.x   | :white_check_mark: |
-| < 0.6   | :x:                |
+| 0.7.x   | :white_check_mark: |
+| < 0.7   | :x:                |
 
 ## Reporting a Vulnerability
 

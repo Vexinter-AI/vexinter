@@ -182,7 +182,7 @@ records satisfy an erasure request is a jurisdiction-dependent legal
 question. The shared-responsibility analysis lives in the Overview
 tab under **A shared responsibility model**. The memory conformance
 suite exercises this path and documents the residue it leaves
-([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
 
 ### Data at rest, keys and rotation
 
@@ -277,7 +277,7 @@ expired credentials, binding mismatches), where an encrypt-and-send
 envelope accepted 35 of them. With a real model facing the inbox,
 injected instructions executed 0/10 times through the governed
 channel versus 8/10 unfiltered
-([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
+([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).
 
 ---
 
@@ -296,7 +296,7 @@ only models up to ~5B parameters were tested, all failures were
 injected rather than natural, success conditions were authored by
 the Vexinter team, and no claim is made that post-hoc verification
 "at all" drives the result versus what Vexinter specifically adds
-([§9](https://github.com/Vexinter-AI/vexinter/blob/public-release/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
+([§9](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
 Read it as part of this threat model.
 
 ---

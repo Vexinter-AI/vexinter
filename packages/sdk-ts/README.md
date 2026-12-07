@@ -10,7 +10,7 @@ Same cryptographic protocol as the Python SDK and service: Ed25519 signatures, X
 npm install @vexinter-ai/sdk
 ```
 
-Requires Node.js >= 20.
+Requires Node.js >= 24.7 (ML-DSA-65/ML-KEM-768 post-quantum keys are on by default; pass `{ pqc: false }` to `createAgentKeyMaterial` on runtimes without OpenSSL 3.5 PQC support).
 
 ## Quick start
 
