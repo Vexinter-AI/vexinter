@@ -693,7 +693,8 @@ def make_app(
     @app.get("/health")
     def health():
         """Liveness probe - process is alive."""
-        return {"status": "healthy", "service": "vexinter"}
+        return {"status": "healthy", "service": "vexinter",
+                "version": _pkg_version()}
 
     @app.get("/ready")
     def ready():

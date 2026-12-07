@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { login } from "../api";
+import { getVersion } from "../version";
 import logo from "../assets/vexinter-logo.svg";
 
 export default function Login() {
@@ -9,7 +10,12 @@ export default function Login() {
   const [tok, setTok] = useState("");
   const [err, setErr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState("");
   const nav = useNavigate();
+
+  useEffect(() => {
+    getVersion().then(setVersion);
+  }, []);
 
   async function submit(e) {
     e.preventDefault();
@@ -35,7 +41,7 @@ export default function Login() {
           {t("common.subtitle")}
         </p>
         <p className="muted" style={{ marginBottom: 24, fontSize: '11px', textAlign: 'center' }}>
-          {t("common.version")} · {t("common.status")}
+          {version} · {t("common.status")}
         </p>
         <label htmlFor="token">{t("common.tokenLabel")}</label>
         <input

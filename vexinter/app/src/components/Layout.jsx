@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { api, isAuthed, logout } from "../api";
+import { getVersion } from "../version";
 import { useTheme } from "../theme";
 import logo from "../assets/vexinter-logo.svg";
 
@@ -45,7 +46,12 @@ export default function Layout() {
   const nav = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [billingUrl, setBillingUrl] = useState(null);
+  const [version, setVersion] = useState("");
   const { pathname } = useLocation();
+
+  useEffect(() => {
+    getVersion().then(setVersion);
+  }, []);
 
   useEffect(() => {
     api("/v1/billing/usage")
@@ -98,7 +104,7 @@ export default function Layout() {
               fontWeight: 700,
             }}
           >
-            {t("common.version")}
+            {version}
           </span>
         </div>
 
