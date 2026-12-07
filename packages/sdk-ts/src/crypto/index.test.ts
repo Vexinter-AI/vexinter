@@ -25,7 +25,7 @@ describe('Crypto Utilities', () => {
   });
 
   it('should generate valid Ed25519 key pairs', () => {
-    const keys = createAgentKeyMaterial();
+    const keys = createAgentKeyMaterial({ pqc: false });
     expect(keys.signing_priv).toBeInstanceOf(Uint8Array);
     expect(keys.signing_pub).toBeInstanceOf(Uint8Array);
     expect(keys.signing_priv.length).toBe(32);
@@ -41,7 +41,7 @@ describe('Crypto Utilities', () => {
 
 describe('Identity & Authentication', () => {
   it('should build signed request headers', () => {
-    const keys = createAgentKeyMaterial();
+    const keys = createAgentKeyMaterial({ pqc: false });
     const creds = new RemoteCredentials('agent-1', 'inst-1', 'cred-1', keys);
 
     const body = new TextEncoder().encode(canonicalJson({ foo: 'bar' }));

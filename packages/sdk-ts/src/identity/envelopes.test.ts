@@ -17,8 +17,8 @@ function credentialFor(keys: AgentKeyMaterial, agent: string, instance: string, 
 
 describe('envelopes', () => {
   it('real encryption: the recipient verifies the signature and decrypts the body', async () => {
-    const sender = createAgentKeyMaterial();
-    const recipient = createAgentKeyMaterial();
+    const sender = createAgentKeyMaterial({ pqc: false });
+    const recipient = createAgentKeyMaterial({ pqc: false });
     const creds = new RemoteCredentials('a', 'inst', 'cred', sender);
     const env = await createEnvelope(creds, 'b', recipient.encryption_pub, { x: 1 }, { sequence: 1 });
 
@@ -32,8 +32,8 @@ describe('envelopes', () => {
   });
 
   it('rejects a tampered envelope', async () => {
-    const sender = createAgentKeyMaterial();
-    const recipient = createAgentKeyMaterial();
+    const sender = createAgentKeyMaterial({ pqc: false });
+    const recipient = createAgentKeyMaterial({ pqc: false });
     const creds = new RemoteCredentials('a', 'inst', 'cred', sender);
     const env = await createEnvelope(creds, 'b', recipient.encryption_pub, { x: 1 }, { sequence: 1 });
 

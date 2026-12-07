@@ -31,7 +31,7 @@ jobs:
         run: pip install -c constraints.txt -e ".[server]"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: packages/sdk-ts/package-lock.json
       - run: npm ci

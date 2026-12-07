@@ -1,7 +1,7 @@
 // Key rotation, per-task collaborators and human decisions, against the REAL
 // Python service (not a mocked fetch).
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createAgentKeyMaterial } from '../crypto';
+import { createAgentKeyMaterial, isPqcSupported } from '../crypto';
 import { ADMIN, hasService, probeError, startService, type Service } from '../../test-utils/e2e';
 import { AsyncHttpClient, invokeTool, retryConfig } from './client';
 import { AsyncRemoteRuntime } from './runtime';
@@ -40,7 +40,7 @@ function helpers(base: string) {
     await adm.enrollAgent(agent,
       { allowedTools: ['crm.create_customer', 'billing.create_invoice'] });
     const inst = await adm.spawnInstance(agent);
-    return adm.issueCredential(inst.instance_id, createAgentKeyMaterial());
+    return adm.issueCredential(inst.instance_id, createAgentKeyMaterial({ pqc: isPqcSupported() }));
   };
   const task = async (agent: string, creds: Creds, condition: unknown, email: string) => {
     const rt = new AsyncRemoteRuntime({ endpoint: base, credentials: creds });
