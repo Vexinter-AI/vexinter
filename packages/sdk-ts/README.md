@@ -18,7 +18,9 @@ Requires Node.js >= 20.
 import { AsyncRemoteRuntime, createAgentKeyMaterial } from "@vexinter-ai/sdk";
 
 // Admin plane: enroll agent, spawn instance, issue credential
-// (private Ed25519/X25519 keys are generated locally, never leave Node)
+// (private Ed25519/X25519 + ML-DSA-65/ML-KEM-768 keys are generated
+// locally, never leave Node; pass { pqc: false } on Node.js without
+// OpenSSL 3.5 PQC support for classical-only keys)
 const adm = new AsyncRemoteRuntime({
   endpoint: "https://api.example.com",
   adminToken: process.env.VEXINTER_ADMIN_TOKEN!,

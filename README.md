@@ -24,6 +24,8 @@ useful, and every message is private:
   retention policies, per-person GDPR erasure that preserves chain integrity.
 - **Cryptographic identity**: Ed25519 agent keys, rotation, nonces, signed
   envelopes; X25519 E2E encrypted messaging interoperable across SDKs.
+  Hybrid post-quantum mode (ML-DSA-65 signatures + ML-KEM-768 key
+  establishment) is on by default, with full classical interop.
 - **FastAPI service**: signed data plane + admin control plane, automatic
   PostgreSQL schema migration, rate limiting, circuit breaker, optional Redis.
 - **Web console**: React/Vite SPA served at `/vexinter` with HttpOnly-cookie auth
