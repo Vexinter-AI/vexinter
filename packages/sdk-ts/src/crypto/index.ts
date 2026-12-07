@@ -271,7 +271,7 @@ export function createAgentKeyMaterial(options: { pqc?: boolean } = {}): AgentKe
     if (!isPqcSupported()) {
       throw new VexinterError(
         'Post-quantum keys require Node.js with ML-DSA-65/ML-KEM-768 ' +
-        '(OpenSSL 3.5+, Node 24+); pass { pqc: false } for classical keys',
+        '(OpenSSL 3.5+, Node 24.7+); pass { pqc: false } for classical keys',
         500, 'PQC_UNSUPPORTED'
       );
     }

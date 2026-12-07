@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createAgentKeyMaterial } from '../crypto';
+import { createAgentKeyMaterial, isPqcSupported } from '../crypto';
 import { buildAuthHeaders } from '../identity';
 import { AsyncHttpClient, retryConfig } from './client';
 import { AsyncRemoteRuntime } from './runtime';
@@ -98,7 +98,7 @@ describe.skipIf(!hasService)('TypeScript SDK against the real Python service', (
     await adm.enrollAgent(agent,
       { allowedTools: ['crm.create_customer', 'billing.create_invoice'] });
     const inst = await adm.spawnInstance(agent);
-    return adm.issueCredential(inst.instance_id, createAgentKeyMaterial());
+    return adm.issueCredential(inst.instance_id, createAgentKeyMaterial({ pqc: isPqcSupported() }));
   };
   const task = async (agent: string, creds: Awaited<ReturnType<typeof enroll>>,
                       condition: unknown, email: string) => {

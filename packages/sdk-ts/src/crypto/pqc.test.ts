@@ -60,7 +60,7 @@ describe('pqc key blobs', () => {
   });
 });
 
-describe('pqc key material', () => {
+describe.skipIf(!isPqcSupported())('pqc key material', () => {
   it('createAgentKeyMaterial defaults to hybrid and honors pqc:false', () => {
     const hybrid = createAgentKeyMaterial();
     expect(hybrid.pqc).toBeDefined();
@@ -81,7 +81,7 @@ describe('pqc key material', () => {
   });
 });
 
-describe('hybrid envelopes', () => {
+describe.skipIf(!isPqcSupported())('hybrid envelopes', () => {
   it('PQI sender + PQC recipient: kem_ct and pq_signature are set and round-trip', async () => {
     const sender = createAgentKeyMaterial();
     const recipient = createAgentKeyMaterial();

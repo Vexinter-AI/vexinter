@@ -1,6 +1,6 @@
 {
   "name": "@vexinter-ai/sdk",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "TypeScript/JavaScript SDK for Vexinter - Verifiable, recoverable, secure AI agents",
   "type": "module",
   "main": "./dist/index.js",
@@ -60,7 +60,7 @@
     "typescript-eslint": "^8.0.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24.7.0"
   },
   "files": [
     "dist",

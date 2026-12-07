@@ -7,7 +7,7 @@ import { AsyncRemoteRuntime } from './runtime';
 
 if (retryConfig) retryConfig.baseMs = 1;   // retries without long waits in tests
 
-const keys = createAgentKeyMaterial();
+const keys = createAgentKeyMaterial({ pqc: false });
 const creds = new RemoteCredentials('bot', 'inst_1', 'cred_1', keys);
 
 type Call = { url: string; method: string; headers: Record<string, string>; body?: Uint8Array };

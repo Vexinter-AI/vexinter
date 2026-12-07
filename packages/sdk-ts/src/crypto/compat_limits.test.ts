@@ -14,7 +14,7 @@ describe('declared limits of canonical serialization', () => {
 
 describe('key rotation', () => {
   it('successor keys are new and not derived from the previous ones', async () => {
-    const a = createAgentKeyMaterial();
+    const a = createAgentKeyMaterial({ pqc: false });
     const s1 = await deriveSuccessorKeyPair(a.signing_priv, a.encryption_priv);
     const s2 = await deriveSuccessorKeyPair(a.signing_priv, a.encryption_priv);
     expect(Buffer.from(s1.signing.privateKey).equals(
