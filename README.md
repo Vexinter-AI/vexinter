@@ -519,4 +519,4 @@ Vexinter/
 
 ---
 
-_v0.6.3, December 2026_
+_v0.7.0, December 2026_
