@@ -134,14 +134,17 @@ remains after erasure. Confirming that the residue is acceptable is
 your compliance obligation.
 </div>
 
-Cryptographic erasure is a recognized technique under GDPR guidance:
-destroying the only key that renders data irrecoverable is generally
-accepted as erasure, provided the key cannot be reconstructed from
-public values and backups do not retain it. Vexinter's append-only
-audit trail documents each erasure event, so you can evidence the
-destruction. Your operational obligations are keeping the key
-directory outside database backups and retaining proof that erasure
-ran.
+Cryptographic erasure (crypto-shredding) is widely used and often
+argued to satisfy erasure requests: destroying the only key that
+renders data irrecoverable, provided the key cannot be reconstructed
+from public values and backups do not retain it. Regulators have not
+formally endorsed the technique as erasure, so whether it satisfies
+your obligations is a legal determination for your counsel. Vexinter's
+append-only audit trail documents each erasure event, so you can
+evidence the destruction. Your operational obligations are keeping
+the key directory outside database backups and retaining proof that
+erasure ran. The [Privacy Policy](https://vexinter.com/privacy)
+documents which data is retained and for how long.
 
 `POST /v1/privacy/erase` performs per-person erasure: sensitive fields
 are encrypted at rest (`PrivacyStore`, AES-256-GCM, one key per
@@ -249,21 +252,23 @@ outside this layer: it is the operator's reverse proxy or hosting
 provider's edge, where hybrid PQC TLS is already rolling out.
 
 Threat landscape update (2026-12): on December 5, 2026 OpenAI and
-Anthropic published a joint statement reporting that unreleased models
-had independently discovered weaknesses in the underlying mathematics
-of part of the cryptography protecting the internet. The companies
-state the weaknesses always existed, are unrelated to the NIST
-post-quantum standards (which use different mathematical principles
-and are explicitly unaffected), and are not an immediate threat to
-the public; details remain restricted pending government-coordinated
-disclosure. The US government referenced the discoveries in a
+Anthropic published a [joint statement](https://openai.com/index/joint-statement-recent-advances-cryptography/)
+([Anthropic's copy](https://www.anthropic.com/news/joint-statement-cryptography))
+reporting that unreleased models had independently discovered
+weaknesses in the underlying mathematics of part of the cryptography
+protecting the internet. The companies state the weaknesses always
+existed, do not affect the NIST post-quantum standards (which use
+different mathematical principles), and are not an immediate threat
+to the public; details remain restricted pending
+government-coordinated disclosure. The US government referenced the discoveries in a
 December 2 announcement urging accelerated migration to
 post-quantum cryptography (the NSA has advised this migration for
 several years) and noting that adversaries may already be harvesting
 encrypted data for later decryption. For
 Vexinter deployments this reinforces two priorities: the hybrid layer
 already routes signatures and key establishment through the NIST PQC
-standards named as unaffected, and the remaining classical-only
+standards the statement names as unaffected, and the remaining
+classical-only
 surfaces (request signatures, checkpoint anchors) are the next
 candidates for algorithm identifiers. It also strengthens the case
 for SLH-DSA on long-lived signatures such as license documents and
