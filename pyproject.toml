@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vexinter"
-version = "0.7.0"
+version = "0.7.1"
 description = "Verification, memory, and secure communication infrastructure for AI agents"
 readme = "README.md"
 authors = [
@@ -60,6 +60,7 @@ ignore_missing_imports = true
 "examples/**" = ["BLE001", "S110", "SIM115", "RUF059", "F841", "B018", "PLC0206"]
 
 [project.scripts]
+vexinter = "vexinter.cli:main"
 vexinter-server = "services.app:main"
 
 [tool.hatch.build.targets.wheel]
