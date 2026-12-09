@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vexinter"
-version = "0.7.1"
+version = "0.7.2"
 description = "Verification, memory, and secure communication infrastructure for AI agents"
 readme = "README.md"
 authors = [
@@ -72,3 +72,8 @@ artifacts = ["vexinter/app/dist/**"]
 # by vexinter/store_pg.py, ship them at the same layout.
 [tool.hatch.build.targets.wheel.force-include]
 "sql" = "sql"
+
+# python -m build produces the wheel FROM the sdist, so dist must be in
+# the sdist too or it never reaches the wheel.
+[tool.hatch.build.targets.sdist]
+artifacts = ["vexinter/app/dist/**"]
