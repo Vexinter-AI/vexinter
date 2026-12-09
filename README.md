@@ -183,7 +183,22 @@ deployment requirements (`VEXINTER_KEYRING_DIR`,
 
 ## Installation
 
-### Community (source)
+### Community (PyPI)
+
+SDK and library only:
+
+```bash
+pip install vexinter
+```
+
+Full service (FastAPI + web console):
+
+```bash
+pip install "vexinter[server]"
+vexinter-server   # or: uvicorn services.app:app
+```
+
+For the sources (development, contributing):
 
 ```bash
 git clone https://github.com/Vexinter-AI/vexinter.git

@@ -28,6 +28,17 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web console
+        working-directory: vexinter/app
+        run: |
+          npm ci
+          ./node_modules/.bin/vite build
+
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
