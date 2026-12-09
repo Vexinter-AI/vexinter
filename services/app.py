@@ -3133,6 +3133,14 @@ def InMemorySequenceGuard_safe(store):
 
 app = make_app()
 
+
+def main() -> None:
+    """`vexinter-server` console entry point."""
+    import uvicorn
+
+    uvicorn.run("services.app:app", host="0.0.0.0", port=8000)
+
+
 if __name__ == "__main__":
     import uvicorn
 

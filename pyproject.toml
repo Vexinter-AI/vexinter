@@ -59,5 +59,15 @@ ignore_missing_imports = true
 # Los ejemplos son scripts de benchmark/demo: estilo laxo, pero F821/E9 siguen activos
 "examples/**" = ["BLE001", "S110", "SIM115", "RUF059", "F841", "B018", "PLC0206"]
 
+[project.scripts]
+vexinter-server = "services.app:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["vexinter"]
+packages = ["vexinter", "services"]
+# vexinter/app/dist is gitignored build output; artifacts forces it into
+# the wheel so `pip install vexinter` ships the compiled web console.
+artifacts = ["vexinter/app/dist/**"]
+# sql/schema.sql + sql/migrations are resolved relative to site-packages
+# by vexinter/store_pg.py, ship them at the same layout.
+[tool.hatch.build.targets.wheel.force-include]
+"sql" = "sql"
