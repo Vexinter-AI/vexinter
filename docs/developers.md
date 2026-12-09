@@ -922,7 +922,8 @@ Interactive reference: `GET /openapi.json`.
 **Errors and rate limits:** errors return an HTTP status with a JSON
 body (`{"detail": "..."}`). Status codes in use: `400` malformed
 request, `401` missing/invalid credential or signature, `403`
-forbidden (admin required, suspended tenant, license instance cap),
+forbidden (admin required, suspended tenant, license instance cap,
+monthly plan quota),
 `404` unknown resource, `409` idempotency-key payload conflict,
 `422` validation failure, `429` rate limit or tenant quota exhaustion.
 
@@ -934,6 +935,15 @@ operator-configured per-tenant daily execution limit
 for agents bound to a tenant). Long result sets are
 paginated where the endpoint supports it. Check `/openapi.json` for
 each operation's parameters.
+
+Every accepted task is also metered under a subscriber bucket:
+tenant-bound agents count against their `tenant_id` with the plan
+mapped from the tenant tier; everyone else counts against the
+credential's email, or `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` /
+`community@vexinter.com` as fallback. When the resolved plan defines a
+monthly task limit (paid tiers), exceeding it rejects new tasks with
+`403`. Community has no monthly cap: usage is counted and reported
+but never blocks.
 
 ### Authentication
 
@@ -1000,7 +1010,7 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_PG_DSN` | PostgreSQL event store DSN (required in production) |
 | `VEXINTER_ADMIN_TOKEN` | Operator token for the admin plane |
 | `VEXINTER_DEV_MODE` | `1` honors `VEXINTER_DEFAULT_PLAN`; unset in prod |
-| `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity that keys usage metering and quota buckets when the credential is not bound to a tenant |
+| `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity for the usage bucket (metering + monthly plan quota) when the credential is not bound to a tenant |
 | `VEXINTER_MAX_STEPS` | Default per-execution tool-call cap (100) |
 | `VEXINTER_TASK_DEADLINE_S` | Default per-execution deadline (1800) |
 | `VEXINTER_COMMUNITY_MAX_TOKENS` | Community per-task token ceiling (50000) |
