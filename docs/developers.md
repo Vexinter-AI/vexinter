@@ -1000,7 +1000,7 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_PG_DSN` | PostgreSQL event store DSN (required in production) |
 | `VEXINTER_ADMIN_TOKEN` | Operator token for the admin plane |
 | `VEXINTER_DEV_MODE` | `1` honors `VEXINTER_DEFAULT_PLAN`; unset in prod |
-| `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity for the usage meter when the credential is not bound to a tenant |
+| `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` | Fallback subscriber identity that keys usage metering and quota buckets when the credential is not bound to a tenant |
 | `VEXINTER_MAX_STEPS` | Default per-execution tool-call cap (100) |
 | `VEXINTER_TASK_DEADLINE_S` | Default per-execution deadline (1800) |
 | `VEXINTER_COMMUNITY_MAX_TOKENS` | Community per-task token ceiling (50000) |

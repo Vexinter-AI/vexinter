@@ -77,7 +77,8 @@ The numbers cited below come from it.
   source is down or a replica lags, the verifier reports uncertainty
   rather than a false failure.
 - **Erasure is cryptographic by design, an approach built to
-  support GDPR erasure.** Personal content is encrypted per record
+  support GDPR erasure** (crypto-shredding is widely used but not
+  formally endorsed by regulators; see Compliance). Personal content is encrypted per record
   under keys held in the keyring. Erasure destroys the key, which
   renders every ciphertext it protected mathematically
   unrecoverable, while the append-only event log stays intact and
