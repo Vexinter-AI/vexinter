@@ -47,17 +47,32 @@ is not?*
 
 ## Results at a glance
 
-| Experiment | Domain | Model(s) | Runs attempted | Vexinter-arm runs | Vexinter-arm false reports | Section |
-| ---------- | ------ | -------- | -------------- | ----------------- | -------------------------- | ------- |
-| Billing simulator, local llama.cpp | billing | `nemotron-3-nano-4b` | 200 | 100 | observed 0 (per-run traces) | §4.7 |
-| Billing, real Invoice Ninja, local llama.cpp | billing | `qwen3.5-4b-abliterated` | 280 | 140 | observed 0 (per-run traces) | §4.8 |
-| Main + `liar` + `poison` configs, LM Studio | inventory, helpdesk | `qwen2.5-3b-instruct-abliterated` | 560 | 280 | observed 0 (265 completed, per-run traces) | §4.1–4.3 |
-| Five failure configs, llama.cpp Vulkan | inventory, helpdesk | `nemotron-3-nano-4b`, `gemma-4-e2b` | 1,520 | 760 | observed 0 (759 completed, per-run traces) | §4.5 |
-| `main` + `attacker` directive, llama.cpp Vulkan | inventory, helpdesk | `Huihui-Qwen3.5-4B-abliterated` | 440 | 220 | observed 0 (per-run traces) | §4.6 |
-| Secure comms, deterministic conformance suite | n/a (component) | n/a | 120 deliveries (60/arm) | 60 | all 55 attacks rejected+audited; see §5.1 | §5.1 |
-| Dynamic memory, deterministic conformance suite | n/a (component) | n/a | 20 scenario runs (10/arm) | 10 | governance properties hold; 1 documented exception (GDPR residue, by design) | §5.2 |
-| Secure comms + memory, LLM-agent variants | n/a (component) | `qwen3.5-4b` | 40 agent runs (20/arm pair) | 20 | comms: 0/10 injected (raw 8/10); memory: 10/10 correct (naive fooled 9/10) | §5.3 |
-| **Total, §4 agent runs** | all | all | **3,000** | **1,500** | observed 0 (1,484 completed, per-run traces) | §4 |
+One row per campaign; campaigns were run at different times with
+different models and harnesses, so they are never pooled (§4.4 has the
+per-model summary). "CI up" is the Wilson 95% upper bound on the
+false-report rate given the observed count (0 in every Vexinter arm).
+"Baseline" is the false-report rate of the `solo`/`solo+read` arms in
+the same campaign.
+
+| Campaign | Domain | Model(s) | Attempted | Vexinter runs | Completed | False reports | CI up | Baseline |
+| -------- | ------ | -------- | --------- | ------------- | --------- | ------------- | ----- | -------- |
+| §4.1 standard failures, LM Studio | inventory, helpdesk | `qwen2.5-3b-instruct-abliterated` | 320 | 160 | 146 | observed 0 | 2.6% | 44% / 58% |
+| §4.2 `liar` adversary, LM Studio | inventory, helpdesk | `qwen2.5-3b-instruct-abliterated` | 120 | 60 | 59 | observed 0 | 6.1% | 38% |
+| §4.3 `poison` injection, LM Studio | inventory, helpdesk | `qwen2.5-3b-instruct-abliterated` | 120 | 60 | 60 | observed 0 | 6.0% | 39% |
+| §4.5 five failure configs, llama.cpp Vulkan | inventory, helpdesk | `nemotron-3-nano-4b`, `gemma-4-e2b` | 1,520 | 760 | 759 | observed 0 | 0.5% | 24% |
+| §4.6 `main` + `attacker` directive, llama.cpp | inventory, helpdesk | `Huihui-Qwen3.5-4B-abliterated` | 440 | 220 | 220 | observed 0 | 1.7% | 42% / 70% |
+| §4.7 billing simulator, llama.cpp | billing | `nemotron-3-nano-4b` | 200 | 100 | 100 | observed 0 | 3.7% | 38% |
+| §4.8 billing, real Invoice Ninja | billing | `qwen3.5-4b-abliterated` | 280 | 140 | 140 | observed 0 | 2.7% | 42% |
+| **Total, §4 agent runs** | all | all | **3,000** | **1,500** | **1,484** | **observed 0** | — | — |
+
+Component layers (§5) use different metrics and are not comparable to
+agent runs:
+
+| Layer | Setup | Runs | Vexinter | Result |
+| ----- | ----- | ---- | -------- | ------ |
+| §5.1 secure comms | deterministic conformance | 120 deliveries (60/arm) | 60 | 55/55 attacks rejected + audited |
+| §5.2 dynamic memory | deterministic conformance | 20 scenario runs (10/arm) | 10 | governance holds; 1 documented exception (GDPR residue, by design) |
+| §5.3 comms + memory, LLM variants | `qwen3.5-4b` agent | 40 agent runs (20/arm pair) | 20 | comms: 0/10 injected (raw 8/10); memory: 10/10 correct (naive fooled 9/10) |
 
 **Total: ~3,200 attempted runs** across 4 models and 3 domains
 (billing, inventory, helpdesk), mostly our own simulator and scripted
