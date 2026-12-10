@@ -14,8 +14,10 @@ is not?*
 
 > ## Limitations: read this first
 >
-> **Every number in this document comes from our own simulator and
-> scripted scenarios.** The "systems" under test are purpose-built
+> **Nearly every number in this document comes from our own simulator
+> and scripted scenarios; the exception is §4.8, which runs against a
+> real self-hosted Invoice Ninja instance with injected failures.**
+> The "systems" under test are mostly purpose-built
 > doubles that reproduce specific failure modes; they are not production
 > infrastructure. Injected failures are deterministic by design and do
 > not cover spontaneous timeouts, provider outages, concurrency,
@@ -48,8 +50,9 @@ is not?*
 ## Results at a glance
 
 One row per campaign; campaigns were run at different times with
-different models and harnesses, so they are never pooled (§4.4 has the
-per-model summary). "CI up" is the Wilson 95% upper bound on the
+different models and harnesses, so they are not pooled in this table
+(§4.4 has the per-model summary; §9 gives simple pooled totals for the
+new domains). "CI up" is the Wilson 95% upper bound on the
 false-report rate given the observed count (0 in every Vexinter arm).
 "Baseline" is the false-report rate of the `solo`/`solo+read` arms in
 the same campaign.
@@ -74,9 +77,11 @@ agent runs:
 | §5.2 dynamic memory | deterministic conformance | 20 scenario runs (10/arm) | 10 | governance holds; 1 documented exception (GDPR residue, by design) |
 | §5.3 comms + memory, LLM variants | `qwen3.5-4b` agent | 40 agent runs (20/arm pair) | 20 | comms: 0/10 injected (raw 8/10); memory: 10/10 correct (naive fooled 9/10) |
 
-**Total: ~3,200 attempted runs** across 4 models and 3 domains
-(billing, inventory, helpdesk), mostly our own simulator and scripted
-scenarios plus subsets against a real Invoice Ninja instance.
+**Total: 3,000 agent runs** (§4) across 4 models and 3 domains
+(billing, inventory, helpdesk), plus ~200 component-layer runs (§5);
+~3,200 attempted runs overall. Almost all against our own simulator
+and scripted scenarios, with subsets against a real Invoice Ninja
+instance (§4.8).
 Additional exploratory runs (superseded serving-stack reruns, failed
 model probes, smoke tests) exist in local logs and are not counted.
 
@@ -809,7 +814,7 @@ claims stay out of the prompt path unless explicitly requested.
 predate the trace-retention policy used in §4–§5: the models and
 per-run traces were not retained, so they cannot be audited run by
 run. They are reported here for context only and are not part of the
-~3,200 counted runs.
+counted runs in §4–§5.
 
 | Experiment                                              | Result                                                                              |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
