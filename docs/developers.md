@@ -1146,6 +1146,8 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_RATE_LIMIT_RPS` / `VEXINTER_RATE_LIMIT_BURST` | Per-client API rate limit (100 / 20) |
 | `VEXINTER_NOTIFY_WEBHOOK_URL` | Outbound notifications webhook (Slack-compatible) |
 | `VEXINTER_NOTIFY_EVENTS` | Comma-separated event types to notify (default: all noteworthy) |
+| `VEXINTER_ANCHOR_ALGORITHM` | Checkpoint anchor signature algorithm (`Ed25519` default, `ML-DSA-65`, `SLH-DSA-SHA2-128s` via `vexinter[slh]`) |
+| `VEXINTER_PQC_ONLY` | `1` enforces post-quantum-only request auth on plans with `pqc_only` (Professional/Business); fails closed otherwise |
 
 `VEXINTER_LICENSE_PUBKEY`/`VEXINTER_LICENSE_PUBKEYS` are deprecated and
 ignored, the verification root key is embedded in the package.
