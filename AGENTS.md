@@ -35,7 +35,6 @@
   truth). After editing them here, copy to the private repo and
   redeploy the site (`npm run build` + `npx wrangler pages deploy out
   --project-name vexinter` from the private repo root).
-- EXCEPTION: private `docs/benchmark.md` is the site article for
-  /benchmark (business narrative + links), NOT a mirror of
-  `BENCHMARK.md`. `BENCHMARK.md` stays the technical benchmark and is
-  only linked from the article; do not copy it over the article.
+- `docs/*.md` includes `benchmark.md`, a mirror of the root
+  `BENCHMARK.md` (the technical benchmark; the site renders it as the
+  /benchmark page).
