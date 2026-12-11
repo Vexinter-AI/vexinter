@@ -1100,44 +1100,19 @@ Admin plane (all under `X-Vex-Admin` or the SPA cookie):
 ## Pre-deploy checks: `vexinter doctor`
 
 `vexinter doctor` validates the environment the service would see,
-without booting it. It applies the same fail-closed rules `app.py`
-enforces at startup, so a configuration that would crash or silently
-degrade is caught before deploy:
+without booting it, using the same fail-closed rules `app.py`
+enforces at startup. Run it before any self-hosted deploy:
 
 ```bash
 pip install "vexinter[server]"
-vexinter doctor            # full check, incl. network probes
-vexinter doctor --offline  # skip clock-skew and license fetches
+vexinter doctor            # add --offline to skip network checks
 vexinter doctor -q         # only warnings and failures
 ```
 
-Exit code is 1 when any check fails. Checks, grouped:
-
-- **Runtime**: Python >= 3.11, package importable, resolved plan
-  (license payload, or `VEXINTER_DEFAULT_PLAN` in dev mode).
-- **Env vars**: `VEXINTER_PG_DSN` scheme, numeric rate limits,
-  `VEXINTER_COOKIE_SAMESITE` in `strict|lax|none`, absolute paths for
-  `VEXINTER_KEYRING_DIR` / `VEXINTER_GDPR_INDEX_PATH` /
-  `VEXINTER_LICENSE_CACHE`, complete `VEXINTER_LICENSE_*` triple.
-- **Keyring vs plan**: `VEXINTER_KEYRING_DIR` set on a plan without a
-  persistent keyring is a hard failure (the service refuses to start
-  rather than fall back to volatile keys); `VEXINTER_ALLOW_VOLATILE_KEYS=1`
-  downgrades it to a warning. The directory must be writable and
-  should not live under a backup path.
-- **GDPR index**: when `vexinter-pro` is installed,
-  `VEXINTER_GDPR_INDEX_PATH` must be set and writable or the
-  `/v1/gdpr/*` endpoints stay disabled.
-- **Postgres**: `SELECT 1` against `VEXINTER_PG_DSN` when configured
-  (skipped if `psycopg` is not installed).
-- **Web console**: `vexinter/app/dist` present or `VEXINTER_UI_DIST`
-  pointing at a built console.
-- **Network** (skipped by `--offline`): clock skew vs the server Date
-  header (license signature checks need < 60 s) and license plan /
-  status from the verified payload.
-
-`vexinter server` is equivalent to `uvicorn services.app:app` for
-convenience; `vexinter-server` remains available as a standalone entry
-point.
+The full list of checks lives in the Production & Responsibility tab
+under "Pre-deploy checks". `vexinter server` is equivalent to
+`uvicorn services.app:app` for convenience; `vexinter-server` remains
+available as a standalone entry point.
 
 ---
 
