@@ -1139,6 +1139,7 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_LICENSE_ID` | Customer id (`lic_…`) the service fetches (Pro only) |
 | `VEXINTER_LICENSE_TOKEN` | Secret license/download token (Pro only) |
 | `VEXINTER_LICENSE_CACHE` | On-disk license cache path (Pro only) |
+| `VEXINTER_LICENSE_DOC` | Path to an installed offline license document; when set, no endpoint/id/token is needed (Pro only, Business) |
 | `VEXINTER_LICENSE_TTL_S` | License cache TTL before revalidation (86400) |
 | `VEXINTER_LICENSE_MAX_STALE_S` | Max staleness when the endpoint is down (604800) |
 | `VEXINTER_DEFAULT_PLAN` | Plan override, honored only with `VEXINTER_DEV_MODE=1` |
@@ -1152,6 +1153,15 @@ ignored, the verification root key is embedded in the package.
 License variables are read by `vexinter-pro`; the Community core
 ignores them. Values for `VEXINTER_LICENSE_*` arrive in the Pro
 welcome email.
+
+**Offline licenses (Business).** Air-gapped deployments never reach
+the license endpoint: the vendor delivers the signed document as a
+`.json` file and the operator installs it with
+`vexinter license install <doc.json>` (or points
+`VEXINTER_LICENSE_DOC` at the file directly). The document is
+verified against the same vendor root key at startup and enforced
+until `status` or `valid_until` expires it; see the compliance tab
+for the revocation trade-off.
 
 ---
 

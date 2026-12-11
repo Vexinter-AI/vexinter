@@ -52,14 +52,19 @@ Community immediately, regardless of the stale window.
 
 **Fully offline deployments.** `VEXINTER_LICENSE_MAX_STALE_S=-1`
 disables the staleness cap: the last verified document is served
-indefinitely while the endpoint stays unreachable. This is the
-intended mode for air-gapped or intermittently connected
-environments, and the Business plan's offline license is issued for
-exactly this case. The trade-off is deliberate: an uncapped stale
-cache means a revoked subscription keeps working until the document
-naturally expires (`valid_until`), so offline mode should only be
-enabled where the operator controls both the deployment and the
-subscription lifecycle.
+indefinitely while the endpoint stays unreachable. For environments
+that never contact the license endpoint at all, the Business plan
+also supports **offline license delivery**: the signed document is
+handed over as a `.json` file (admin download or secure channel) and
+installed on the instance with `vexinter license install <doc.json>`
+(or by pointing `VEXINTER_LICENSE_DOC` at the file). The offline
+client verifies the document against the same vendor root trust
+chain at startup and serves it until `status` or `valid_until`
+degrades it; no base URL, customer id or token is configured. The
+trade-off is deliberate: nothing can revoke an installed document
+before its own expiry, so offline licenses are issued for the
+subscription term and only where the operator controls both the
+deployment and the subscription lifecycle.
 
 **What changes when a plan degrades to Community.** Degradation is a
 *limit* change, not a shutdown. Vexinter never destroys customer
