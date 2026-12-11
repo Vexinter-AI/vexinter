@@ -278,7 +278,9 @@ post-quantum-only request authentication (`VEXINTER_PQC_ONLY=1`).
 What remains
 is retiring the classical algorithms themselves once the ecosystem
 (TLS, libraries, HSM firmware) completes its own migration; SLH-DSA
-for license documents additionally needs vendor-side key management.
+for license documents additionally needs signing-runtime support in
+the billing worker (vendor key management already exists: doc keys
+are generated, rotated and retired from the admin panel).
 TLS is outside this layer: it is the operator's reverse proxy or
 hosting provider's edge, where hybrid PQC TLS is already rolling out.
 
