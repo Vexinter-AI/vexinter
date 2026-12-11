@@ -1,0 +1,64 @@
+# Zero-config local testing. Self-contained: does NOT merge with
+# docker-compose.yml and needs no .env file.
+#
+#   docker compose -f docker-compose.dev.yml up -d --build
+#   pip install vexinter && python3 dev-keys/demo_task.py
+#
+# DEV ONLY, never expose:
+#   - VEXINTER_ADMIN_TOKEN is a fixed throwaway value, not a secret
+#   - demo systems (vexinter.demo) keep state in container memory
+#   - keys under ./dev-keys are throwaway, generated per setup run
+# The data plane still uses real signed agent credentials: the demo
+# exercises the same path as production.
+name: vexinter-dev
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vexinter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vexinter-dev}
+      POSTGRES_DB: vexinter_db
+    volumes:
+      - pgdata-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  vexinter:
+    build: .
+    image: vexinter:dev
+    environment:
+      - VEXINTER_PG_DSN=postgresql://vexinter:${POSTGRES_PASSWORD:-vexinter-dev}@db:5432/vexinter_db
+      - VEXINTER_AUTO_MIGRATE=1
+      - VEXINTER_DEV_MODE=0
+      - VEXINTER_ADMIN_TOKEN=dev-admin-token-0000000000000000000000
+      - VEXINTER_ADAPTERS=vexinter.demo:CrmSystem,vexinter.demo:BillingSystem,vexinter.demo:InventorySystem,vexinter.demo:HelpdeskSystem
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  setup:
+    image: vexinter:dev
+    build: .
+    # Root so ./dev-keys (bind mount, owned by the host user) is
+    # writable; the keys it writes are throwaway dev material.
+    user: "0:0"
+    environment:
+      - VEXINTER_SETUP_URL=http://vexinter:8000
+      - VEXINTER_SETUP_OUT=/keys
+      - VEXINTER_SETUP_ADMIN=dev-admin-token-0000000000000000000000
+    volumes:
+      - ./dev-keys:/keys
+    command: ["python", "examples/dev_setup.py"]
+    depends_on:
+      vexinter:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  pgdata-dev:

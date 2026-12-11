@@ -31,7 +31,67 @@ on self-hosted deployments" under Guardrails and plan limits.
 
 ---
 
+## Declaring success: the five questions
+
+Before any code, the idea the whole product is built on: a condition
+is not a test of what the agent *did*. It is a declaration of what
+must be **true in the outside world** when the task ends. The
+verifier never asks the agent "did you succeed?"; it re-reads your
+CRM, your billing system, your database and checks the claim against
+what is actually there.
+
+<div class="callout">
+<strong>Question zero, before anything else: does this check read
+the real system, or the agent's own narrative?</strong> Only the
+first can ever produce <code>met</code>. Fields under
+<code>steps</code>, tool reports and anything the agent said about
+its own work are <em>claimed data</em>: the verifier refuses to let
+them prove anything and returns <code>inconclusive</code> /
+<code>not_independent</code> every single time. If a leaf reads
+<code>steps</code>, delete it before you write the rest of the
+condition.
+</div>
+
+Answer these five questions for every task. Each maps to operations
+in the DSL; the syntax comes later, the questions come first:
+
+| Question | What it catches |
+| --- | --- |
+| What records must **exist**? | The write never landed |
+| Exactly **how many**? | Duplicates from retries or loops |
+| Do the right **fields** hold? | Wrong values written correctly |
+| Do **related** records line up? | An invoice pointing at the wrong customer |
+| What must **not** exist / what **changed**? | Orphans, double-charges, no-op tasks |
+
+The last row is the one people skip and the one that catches the
+subtlest failures: **negative space**. "Exactly one invoice exists"
+passes on a hallucinated record; "no second customer was created and
+no existing email changed" does not. A condition that only checks
+existence verifies that *a* write happened, not that it was the
+*right* write.
+
+A robust condition usually answers at least three of the five. A
+fragile one answers only the first, or worse, answers none and trusts
+the agent's word.
+
+The full design guide (worksheet, fragile vs. robust anatomy, verdict
+evidence, inconclusive handling) lives in **Designing verification
+conditions** below. Read it before writing conditions for anything
+beyond a demo.
+
+---
+
 ## Quickstart
+
+<div class="callout">
+<strong>New to verification conditions?</strong> The mental model fits
+in one sentence: a condition declares what must be true in the real
+system, and the verifier checks it independently of anything the
+agent claims. The
+<a href="#developers-declaring-success-the-five-questions">five
+questions</a> above are the whole framework; everything below is
+syntax.
+</div>
 
 ### Local runtime (no service)
 
@@ -65,7 +125,36 @@ with Task(rt, agent="support_bot", objective="Create customer and invoice",
     print(verdict.status)
 ```
 
-### Remote service (HTTP)
+### Remote service, zero-config (dev container)
+
+To try the service without configuring keys or adapters:
+`docker-compose.dev.yml` is self-contained (no `.env` needed). It
+runs the API with a fixed throwaway admin token and the demo CRM
+and billing systems loaded, and a one-shot `setup` step enrols a
+demo agent, generates throwaway key material and writes a
+ready-to-run client under `dev-keys/`.
+
+```bash
+git clone https://github.com/Vexinter-AI/vexinter && cd vexinter
+mkdir -p dev-keys   # keeps the output dir owned by you
+docker compose -f docker-compose.dev.yml up -d --build
+pip install vexinter        # client only, Community edition
+python3 dev-keys/demo_task.py
+```
+
+`demo_task.py` creates a customer and an invoice through the service
+and prints the verdict. The condition is checked against the demo
+systems' real state on the service, not against what the agent
+claims, and the data plane uses the same signed-credential path as
+production. Everything else is ephemeral: demo system state lives
+in container memory and the keys under `dev-keys/` are throwaway.
+Never expose this setup.
+
+### Remote service: manual enrollment (advanced)
+
+The production-shaped path: a real admin token, the full credential
+lifecycle and signed requests, step by step. Skip this if you only
+want to try the service; the dev container above covers that.
 
 Linux/macOS (bash):
 
@@ -221,6 +310,10 @@ claimed success on failures 42% of the time
 ---
 
 ## Designing verification conditions
+
+The five questions from **Declaring success** above are the
+framework; this section is the full craft: how to turn them into
+conditions that actually verify something.
 
 <div class="callout">
 <strong>Question zero, before anything else: does this check read

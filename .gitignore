@@ -76,3 +76,6 @@ license-private.b64
 **/.wrangler/
 bench-results/__pycache__/
 bench-results/.*
+
+# Zero-config dev container output (throwaway keys)
+dev-keys/
