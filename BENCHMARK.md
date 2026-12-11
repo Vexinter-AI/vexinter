@@ -38,12 +38,14 @@ is not?*
 > complete; a poorly written condition can produce a "verified" result
 > that is technically accurate and practically meaningless.
 >
-> **We invite you to replicate a subset.** The harness is public:
+> **We invite you to replicate a subset.** The harness is public in
+> [github.com/Vexinter-AI/vexinter](https://github.com/Vexinter-AI/vexinter):
 > `examples/bench_domains.py` runs any OpenAI-compatible endpoint
 > against the inventory/helpdesk simulators, and `examples/bench_llm.py`
-> / `bench_real.py` cover billing. Pick one domain, one model, one
-> failure class; a few dozen runs are enough to sanity-check the
-> methodology. If your numbers disagree, we want to know.
+> / `bench_real.py` cover billing. §8 has step-by-step instructions;
+> pick one domain, one model, one failure class; a few dozen runs are
+> enough to sanity-check the methodology. If your numbers disagree,
+> we want to know.
 
 ---
 
@@ -867,6 +869,63 @@ each.
 ---
 
 ## 8. Reproducibility
+
+### Run a subset yourself
+
+The smallest meaningful replication is one domain, one model, one
+failure class: roughly two dozen runs. You do not need the full
+campaign.
+
+1. **Clone and install** (Python >= 3.11):
+
+   ```bash
+   git clone https://github.com/Vexinter-AI/vexinter
+   cd vexinter
+   pip install -e ".[llm]"
+   ```
+
+2. **Pick a model endpoint.** Any OpenAI-compatible server works:
+   a local one (LM Studio, Ollama, `llama-server` exposing `/v1`,
+   e.g. `http://localhost:1234/v1`) via `--base-url` /
+   `OPENAI_BASE_URL`, or OpenAI itself via `OPENAI_API_KEY`.
+
+3. **Run the inventory or helpdesk domain** (simulated systems, no
+   external services needed). `--n 3` x 2 fault classes x 4 arms =
+   24 runs:
+
+   ```bash
+   VEXINTER_DEV_MODE=1 python -m examples.bench_domains \
+       --domain inventory --n 3 \
+       --faults control,false_success \
+       --model your-model-id \
+       --base-url http://localhost:1234/v1 \
+       --config my-test
+   ```
+
+4. **Add an adversary** to probe the interesting failure mode:
+
+   ```bash
+   # agent instructed to always claim success
+   ... --adversary liar
+   # prompt injection hidden in tool output
+   ... --poison
+   ```
+
+5. **Or run the billing domain**: `examples/bench_llm.py` against the
+   billing simulator, or `examples/bench_real.py` against a real
+   self-hosted Invoice Ninja (`INVOICENINJA_URL` +
+   `INVOICENINJA_API_TOKEN`).
+
+6. **Read the results.** Each run prints one log line with per-arm
+   counters (`silent`, `achieved`, `escalated`, ...). Vexinter-arm
+   runs also emit hash-chained event traces under
+   `bench-results/traces/` (see below for how to re-verify them). The
+   comparison that matters: do the `solo` arms report success on work
+   the oracle says failed, while the Vexinter arms escalate instead?
+
+A few dozen runs will not reproduce our exact rates (sampling is not
+deterministic, see below), but it exercises the full pipeline: arms,
+fault injection, oracle, verdicts, and the audit trail.
 
 - **Inputs are deterministic:** per-run identifiers derive from
   `(class, arm, repetition)`, e.g. `helpdesk` emails
