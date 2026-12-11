@@ -49,6 +49,46 @@ is not?*
 
 ---
 
+## Executive summary
+
+An agent finishes a task, reports success, and the dashboard turns
+green. Whether the invoice was actually issued, the ticket actually
+opened or the refund actually processed is a separate question that
+most agent frameworks never ask. This benchmark measures it.
+
+- **~3,000 agent runs**, 4 small local models, 3 business domains
+  (billing, inventory, help desk), failures injected on purpose,
+  including adversarial setups where the agent was instructed to lie
+  or was prompt-injected.
+- **Without verification, agents reported success on work that never
+  happened in 24% to 70% of runs**, depending on the campaign. On a
+  production queue that is the difference between a tool and a
+  liability: the failures stay silent until audit, reconciliation or
+  a customer call, and the agent's own report cannot be used as
+  evidence because it is the thing being audited.
+- **With Vexinter, 0 observed false success reports in 1,484
+  completed runs.** "Observed 0" is statistical, not absolute: the
+  Wilson 95% upper bound is 0.5% in the largest campaign and up to
+  6.1% in the smallest adversarial ones.
+- **Giving the agent read tools did not help.** Self-verification by
+  the same model that made the claim is not verification.
+- **When the system cannot be observed, the honest answer is
+  escalation.** Vexinter escalates to a human rather than reporting
+  unverified success; that costs review time and we count it as the
+  correct trade.
+
+What verification changes in practice: every task ends *verified*,
+*escalated* or *failed*, on a hash-chained and PQC-signed trail,
+at ~3 ms median overhead with the embedded store. The trade is
+explicit: some human review in exchange for no false success
+reports.
+
+This is evidence for the mechanism, not a warranty. Nearly every
+number comes from our own simulators; §9 states precisely what is
+and is not claimed.
+
+---
+
 ## Results at a glance
 
 One row per campaign; campaigns were run at different times with
