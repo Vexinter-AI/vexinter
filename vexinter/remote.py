@@ -9,6 +9,7 @@ service mode.
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import time
 import uuid
@@ -93,12 +94,15 @@ class _HttpClient:
             ts = time.time()
             seq = (int(ts * 1000) << 20) | secrets.randbits(20)
             material = f"{method}|{path}|{hashlib.sha256(body).hexdigest()}|{ts}|{seq}"
+            sigs = creds.keys.sign_all(material.encode())
             headers.update(
                 {
                     "X-Vex-Credential": creds.credential_id,
                     "X-Vex-Timestamp": str(ts),
                     "X-Vex-Sequence": str(seq),
-                    "X-Vex-Signature": creds.keys.sign(material.encode()),
+                    "X-Vex-Signature": sigs["ed25519"],
+                    "X-Vex-Signatures": json.dumps(
+                        sigs, separators=(",", ":")),
                 }
             )
         r = self._client.request(
@@ -646,12 +650,15 @@ class _AsyncHttpClient:
             ts = time.time()
             seq = (int(ts * 1000) << 20) | secrets.randbits(20)
             material = f"{method}|{path}|{hashlib.sha256(body).hexdigest()}|{ts}|{seq}"
+            sigs = creds.keys.sign_all(material.encode())
             headers.update(
                 {
                     "X-Vex-Credential": creds.credential_id,
                     "X-Vex-Timestamp": str(ts),
                     "X-Vex-Sequence": str(seq),
-                    "X-Vex-Signature": creds.keys.sign(material.encode()),
+                    "X-Vex-Signature": sigs["ed25519"],
+                    "X-Vex-Signatures": json.dumps(
+                        sigs, separators=(",", ":")),
                 }
             )
         r = await self._client.request(

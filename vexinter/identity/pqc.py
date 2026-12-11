@@ -44,6 +44,14 @@ SIG_FIELD = {"ed25519": "signature", "mldsa65": "pq_signature"}
 # Key-establishment algorithms a credential may advertise.
 KEM_ALGS = ("x25519", "mlkem768")
 
+# Classical vs post-quantum signing algorithms. SLH-DSA is deliberately
+# absent: its signatures are far too large for per-request auth; it is
+# reserved for long-lived documents (anchors, licenses) in
+# core/external_anchor.py.
+CLASSICAL_SIGNING_ALGS = frozenset({"ed25519"})
+PQC_SIGNING_ALGS = frozenset(a for a in SIGNING_ALGS
+                             if a not in CLASSICAL_SIGNING_ALGS)
+
 _PRIV_TYPES: dict[str, tuple[Any, Any]] = {
     "ed25519": (Ed25519PrivateKey, Ed25519PublicKey),
     "mldsa65": (MLDSA65PrivateKey, MLDSA65PublicKey),
@@ -171,6 +179,34 @@ def verify_with(pub_keys: dict[str, bytes], alg: str,
     ValueError on failure."""
     pub = public_key_from_bytes(alg, pub_keys[alg])
     pub.verify(_b64d(signature_b64), data)
+
+
+def has_pqc_signing(signing_pub_blob: str) -> bool:
+    """True when the advertised signing set includes a non-classical
+    (post-quantum) algorithm. Malformed blobs return False."""
+    try:
+        return bool(
+            set(decode_key_blob(signing_pub_blob, "signing"))
+            & PQC_SIGNING_ALGS)
+    except ValueError:
+        return False
+
+
+def verify_signature_map(signing_pub_blob: str, sig_map: dict,
+                         data: bytes) -> None:
+    """Verifies a {alg: b64 signature} map against every algorithm the
+    credential advertises: same commit-to-all semantics as
+    verify_signatures, but the signatures arrive as a plain map (the
+    X-Vex-Signatures request header) instead of envelope fields."""
+    pub_keys = decode_key_blob(signing_pub_blob, "signing")
+    for alg in pub_keys:
+        sig_b64 = sig_map.get(alg)
+        if not sig_b64:
+            raise InvalidSignature(f"missing {alg} signature")
+        try:
+            verify_with(pub_keys, alg, sig_b64, data)
+        except (InvalidSignature, ValueError) as e:
+            raise InvalidSignature(f"{alg}: {e}") from e
 
 
 def signing_sigs_from_envelope(env: Any) -> dict[str, str | None]:
