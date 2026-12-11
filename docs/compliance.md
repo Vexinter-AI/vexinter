@@ -222,6 +222,27 @@ default (`{ pqc: false }` for classical-only on older runtimes),
 produces identical key blobs and hybrid envelopes, and verifies every
 advertised algorithm. Interop in both directions is covered by tests.
 
+Request authentication is algorithm-tagged too: clients send
+`X-Vex-Signatures`, a JSON map with one signature per algorithm the
+credential advertises, alongside the legacy `X-Vex-Signature` Ed25519
+header kept for older servers. When the map is present the server
+verifies EVERY advertised algorithm; without it the request falls back
+to the Ed25519-only path. Paid tiers can enforce post-quantum-only
+request authentication: `VEXINTER_PQC_ONLY=1` on a plan whose tier
+limits carry `pqc_only` (Professional/Business) makes credentials
+without a non-classical signing algorithm fail at enrollment and
+rotation, and rejects requests that carry only the legacy header. The
+flag fails closed on plans without the feature, same rule as
+`VEXINTER_KEYRING_DIR`.
+
+External anchor signatures (`core/external_anchor.py`) accept
+ML-DSA-65 and SLH-DSA-SHA2-128s next to Ed25519/RSA/ECDSA, with the
+algorithm identifier carried in the anchor record. SLH-DSA is
+hash-based (FIPS 205), the backup choice for signatures that must stay
+verifiable decades from now; `cryptography` does not expose it yet, so
+it ships through the optional `pqcrypto` package
+(`pip install "vexinter[slh]"`).
+
 Against a cryptographically relevant quantum computer (CRQC):
 
 - **Symmetric primitives are unaffected in practice.** Grover's
@@ -244,12 +265,17 @@ Migration posture: NIST's finalized standards (FIPS 203 ML-KEM for
 key establishment, FIPS 204 ML-DSA for signatures, FIPS 205 SLH-DSA as
 hash-based backup) are the targets, provided natively by the pinned
 `cryptography` release (ML-KEM-768/1024, ML-DSA-44/65/87). The hybrid
-layer above is the first step; remaining work is PQC-only mode once
-classical schemes are retired, SLH-DSA as a hash-based backup for
-long-term signatures, and algorithm identifiers on the remaining
-pinned formats (request signatures, checkpoint anchors). TLS is
-outside this layer: it is the operator's reverse proxy or hosting
-provider's edge, where hybrid PQC TLS is already rolling out.
+layer above is the first step, and the previously classical-only
+pinned formats now carry algorithm identifiers: request signatures
+use the per-algorithm `X-Vex-Signatures` map and checkpoint anchors
+accept ML-DSA-65 and SLH-DSA-SHA2-128s. Paid tiers can already enforce
+post-quantum-only request authentication (`VEXINTER_PQC_ONLY=1`).
+What remains
+is retiring the classical algorithms themselves once the ecosystem
+(TLS, libraries, HSM firmware) completes its own migration; SLH-DSA
+for license documents additionally needs vendor-side key management.
+TLS is outside this layer: it is the operator's reverse proxy or
+hosting provider's edge, where hybrid PQC TLS is already rolling out.
 
 Threat landscape update (2026-12): on December 5, 2026 OpenAI and
 Anthropic published a [joint statement](https://openai.com/index/joint-statement-recent-advances-cryptography/)
@@ -267,12 +293,12 @@ several years) and noting that adversaries may already be harvesting
 encrypted data for later decryption. For
 Vexinter deployments this reinforces two priorities: the hybrid layer
 already routes signatures and key establishment through the NIST PQC
-standards the statement names as unaffected, and the remaining
-classical-only
-surfaces (request signatures, checkpoint anchors) are the next
-candidates for algorithm identifiers. It also strengthens the case
-for SLH-DSA on long-lived signatures such as license documents and
-anchors, where a future break would be unrecoverable.
+standards the statement names as unaffected, and the previously
+classical-only surfaces (request signatures, checkpoint anchors) now
+carry algorithm identifiers and accept the NIST PQC signature schemes,
+including hash-based SLH-DSA for anchors. It also strengthens the
+case for SLH-DSA on long-lived signatures such as license documents
+and anchors, where a future break would be unrecoverable.
 
 ---
 

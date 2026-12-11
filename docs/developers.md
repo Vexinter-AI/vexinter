@@ -1055,9 +1055,13 @@ Three credential types, used in different planes:
 - **Agent credential**: data plane, task creation, tool invocation,
   verification. Credentials are issued per agent instance and carry
   the agent's allowed-tool policy. There is no bearer token: every
-  request is signed with the agent's Ed25519 private key via the
+  request is signed with the agent's signing keys via the
   `X-Vex-Credential`, `X-Vex-Timestamp`, `X-Vex-Sequence` and
   `X-Vex-Signature` headers; the SDKs do this automatically.
+  `X-Vex-Signature` carries the Ed25519 signature for backward
+  compatibility, and `X-Vex-Signatures` carries a JSON map with one
+  signature per algorithm the credential advertises (Ed25519 +
+  ML-DSA-65 for hybrid credentials); the server verifies all of them.
 - **Tenant binding**: agents can be bound to a tenant, in which case
   they authenticate with the same signed credential and inherit the
   operator-configured tenant limits (daily execution quota, agent

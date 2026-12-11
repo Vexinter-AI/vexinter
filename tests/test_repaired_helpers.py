@@ -149,6 +149,44 @@ def test_hsm_signer_roundtrip_and_verify():
     assert key_ref.verify_signature(b"other", sig) is False
 
 
+@pytest.mark.parametrize("alg", [
+    SigningAlgorithm.MLDSA65,
+    SigningAlgorithm.SLH_DSA_SHA2_128S,
+])
+def test_hsm_signer_post_quantum_algorithms(alg):
+    """Anchors may be signed with ML-DSA-65 or hash-based SLH-DSA
+    (the latter via the optional pqcrypto package)."""
+    signer = LocalHSMSigner()
+    key_ref = signer.create_key("pq_key", algorithm=alg)
+    assert key_ref.algorithm == alg
+
+    data = b"checkpoint-data"
+    sig = signer.sign(data, key_ref)
+    assert key_ref.verify_signature(data, sig) is True
+    assert key_ref.verify_signature(b"other", sig) is False
+
+    # The algorithm travels with the key reference, so a verifier that
+    # only knows Ed25519 cannot confuse the signature.
+    wrong = signer.create_key("ed_key")
+    assert wrong.verify_signature(data, sig) is False
+
+
+def test_anchor_with_pqc_algorithm_roundtrip():
+    from vexinter.core.external_anchor import CheckpointAnchor
+
+    store = InMemoryEventStore()
+    signer = LocalHSMSigner()
+    key_ref = signer.create_key("anchor_pq", algorithm=SigningAlgorithm.MLDSA65)
+    anchor_svc = CheckpointAnchor(store, signer, key_ref)
+
+    anchor = anchor_svc.create_anchor("deadbeef" * 8, {"n": 1})
+    assert anchor.key_ref.algorithm == SigningAlgorithm.MLDSA65
+    assert anchor_svc.verify_anchor(anchor) is True
+
+    anchor.directory_hash = "0" * 64
+    assert anchor_svc.verify_anchor(anchor) is False
+
+
 def test_credential_directory_anchor_and_verify(tmp_path):
     store = InMemoryEventStore()
     signer = LocalHSMSigner()

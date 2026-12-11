@@ -32,10 +32,41 @@ class ExternalSignerType(str, Enum):
 
 
 class SigningAlgorithm(str, Enum):
-    """Supported signing algorithms."""
+    """Supported signing algorithms.
+
+    ML-DSA-65 and SLH-DSA-SHA2-128s are the post-quantum options for
+    long-lived documents (anchors outlive any single classical scheme).
+    SLH-DSA is hash-based: it does not depend on the hardness assumptions
+    that ML-DSA relies on, which is why it is the backup for signatures
+    that must stay verifiable decades from now. It requires the optional
+    `pqcrypto` package (`pip install "vexinter[slh]"`).
+    """
     ED25519 = "Ed25519"
     RSA_PSS_SHA256 = "RSA-PSS-SHA256"
     ECDSA_P256_SHA256 = "ECDSA-P256-SHA256"
+    MLDSA65 = "ML-DSA-65"
+    SLH_DSA_SHA2_128S = "SLH-DSA-SHA2-128s"
+
+
+# SigningAlgorithm -> pqcrypto.sign submodule, for hash-based SLH-DSA.
+_SLH_MODULES = {
+    SigningAlgorithm.SLH_DSA_SHA2_128S: "slh_dsa_sha2_128s",
+}
+
+
+def _slh_sign_module(alg: SigningAlgorithm):
+    """Lazy pqcrypto loader: SLH-DSA lives outside `cryptography`, so it
+    is an optional dependency rather than a hard requirement."""
+    mod_name = _SLH_MODULES.get(alg)
+    if mod_name is None:
+        raise ValueError(f"not an SLH-DSA algorithm: {alg}")
+    try:
+        import importlib
+        return importlib.import_module(f"pqcrypto.sign.{mod_name}")
+    except ImportError as e:
+        raise RuntimeError(
+            f"algorithm {alg.value} requires the optional 'pqcrypto' "
+            "package: pip install \"vexinter[slh]\"") from e
 
 
 @dataclass
@@ -53,29 +84,33 @@ class ExternalKeyRef:
         """Verifies a signature using the referenced public key."""
         try:
             sig = base64.b64decode(signature_b64)
-            pub_key = self._load_public_key()
-            
+            der = base64.b64decode(self.public_key_b64)
+
             if self.algorithm == SigningAlgorithm.ED25519:
-                pub_key.verify(sig, data)
+                ed25519.Ed25519PublicKey.from_public_bytes(der).verify(
+                    sig, data)
                 return True
-            elif self.algorithm == SigningAlgorithm.RSA_PSS_SHA256:
-                pub_key.verify(
+            if self.algorithm == SigningAlgorithm.RSA_PSS_SHA256:
+                rsa_pub: Any = serialization.load_der_public_key(der)
+                rsa_pub.verify(
                     sig, data,
                     padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
                     hashes.SHA256()
                 )
                 return True
+            if self.algorithm == SigningAlgorithm.MLDSA65:
+                from cryptography.hazmat.primitives.asymmetric.mldsa import (
+                    MLDSA65PublicKey,
+                )
+                MLDSA65PublicKey.from_public_bytes(der).verify(sig, data)
+                return True
+            if self.algorithm in _SLH_MODULES:
+                _slh_sign_module(self.algorithm).verify(der, data, sig)
+                return True
         except Exception:  # noqa: BLE001 - error boundary: converted into result/log
             return False
         return False
 
-    def _load_public_key(self):
-        der = base64.b64decode(self.public_key_b64)
-        if self.algorithm == SigningAlgorithm.ED25519:
-            return ed25519.Ed25519PublicKey.from_public_bytes(der)
-        elif self.algorithm == SigningAlgorithm.RSA_PSS_SHA256:
-            return serialization.load_der_public_key(der)
-        raise ValueError(f"Unsupported algorithm: {self.algorithm}")
 
 
 class ExternalSigner(Protocol):
@@ -92,44 +127,71 @@ class ExternalSigner(Protocol):
 
 class LocalHSMSigner:
     """Local signer for development/testing (simulates HSM)."""
-    
+
     def __init__(self, master_key: bytes | None = None):
-        self._keys: dict[str, ed25519.Ed25519PrivateKey] = {}
+        # key_id -> (private material, algorithm, public key bytes)
+        self._keys: dict[str, tuple[Any, SigningAlgorithm, bytes]] = {}
         self._master_key = master_key or os.urandom(32)
-    
-    def create_key(self, key_id: str) -> ExternalKeyRef:
-        """Generates a new Ed25519 key."""
-        priv_key = ed25519.Ed25519PrivateKey.generate()
-        self._keys[key_id] = priv_key
-        pub_key = priv_key.public_key()
+
+    def create_key(
+        self,
+        key_id: str,
+        algorithm: SigningAlgorithm = SigningAlgorithm.ED25519,
+    ) -> ExternalKeyRef:
+        """Generates a new key for the requested algorithm."""
+        if algorithm == SigningAlgorithm.ED25519:
+            ed_priv = ed25519.Ed25519PrivateKey.generate()
+            material: Any = ed_priv
+            pub_raw = ed_priv.public_key().public_bytes_raw()
+        elif algorithm == SigningAlgorithm.MLDSA65:
+            from cryptography.hazmat.primitives.asymmetric.mldsa import (
+                MLDSA65PrivateKey,
+            )
+            mldsa_priv = MLDSA65PrivateKey.generate()
+            material = mldsa_priv
+            pub_raw = mldsa_priv.public_key().public_bytes_raw()
+        elif algorithm in _SLH_MODULES:
+            pk, sk = _slh_sign_module(algorithm).keygen()
+            material = sk
+            pub_raw = pk
+        else:
+            raise ValueError(
+                f"unsupported algorithm for local signer: {algorithm}")
+        self._keys[key_id] = (material, algorithm, pub_raw)
         return ExternalKeyRef(
             key_id=key_id,
             signer_type=ExternalSignerType.LOCAL_HSM,
-            algorithm=SigningAlgorithm.ED25519,
-            public_key_b64=base64.b64encode(
-                pub_key.public_bytes_raw()
-            ).decode(),
+            algorithm=algorithm,
+            public_key_b64=base64.b64encode(pub_raw).decode(),
         )
-    
-    def sign(self, data: bytes, key_ref: ExternalKeyRef) -> str:
-        priv_key = self._keys.get(key_ref.key_id)
-        if not priv_key:
-            raise ValueError(f"Key not found: {key_ref.key_id}")
-        signature = priv_key.sign(data)
-        return base64.b64encode(signature).decode()
-    
-    def get_public_key(self, key_id: str) -> ExternalKeyRef:
-        priv_key = self._keys.get(key_id)
-        if not priv_key:
+
+    def _entry(self, key_id: str):
+        entry = self._keys.get(key_id)
+        if entry is None:
             raise ValueError(f"Key not found: {key_id}")
-        pub_key = priv_key.public_key()
+        return entry
+
+    def sign(self, data: bytes, key_ref: ExternalKeyRef) -> str:
+        material, alg, _ = self._entry(key_ref.key_id)
+        if alg != key_ref.algorithm:
+            raise ValueError(
+                f"key {key_ref.key_id} was created for {alg.value}, "
+                f"not {key_ref.algorithm.value}")
+        if alg in (SigningAlgorithm.ED25519, SigningAlgorithm.MLDSA65):
+            signature = material.sign(data)
+        elif alg in _SLH_MODULES:
+            signature = _slh_sign_module(alg).sign(material, data)
+        else:
+            raise ValueError(f"unsupported algorithm: {alg}")
+        return base64.b64encode(signature).decode()
+
+    def get_public_key(self, key_id: str) -> ExternalKeyRef:
+        _, alg, pub_raw = self._entry(key_id)
         return ExternalKeyRef(
             key_id=key_id,
             signer_type=ExternalSignerType.LOCAL_HSM,
-            algorithm=SigningAlgorithm.ED25519,
-            public_key_b64=base64.b64encode(
-                pub_key.public_bytes_raw()
-            ).decode(),
+            algorithm=alg,
+            public_key_b64=base64.b64encode(pub_raw).decode(),
         )
 
 
@@ -352,12 +414,20 @@ def create_signer_from_env() -> ExternalSigner:
 
 
 def create_credential_directory_from_env(store: EventStore) -> CredentialDirectory:
-    """Creates a CredentialDirectory with signer and anchor key from environment."""
+    """Creates a CredentialDirectory with signer and anchor key from environment.
+
+    VEXINTER_ANCHOR_ALGORITHM selects the anchor signature algorithm
+    (Ed25519 default; ML-DSA-65 or SLH-DSA-SHA2-128s for post-quantum
+    anchors, the latter requires `pip install "vexinter[slh]"`).
+    """
     signer = create_signer_from_env()
-    
+    anchor_alg = SigningAlgorithm(
+        os.environ.get("VEXINTER_ANCHOR_ALGORITHM", "Ed25519"))
+
     # Create or get anchor key
     if isinstance(signer, LocalHSMSigner):
-        anchor_key_ref = signer.create_key("credential-directory-anchor")
+        anchor_key_ref = signer.create_key(
+            "credential-directory-anchor", algorithm=anchor_alg)
     else:
         # For real HSMs, the key would already exist
         key_id = os.environ.get("VEXINTER_ANCHOR_KEY_ID", "credential-directory-anchor")

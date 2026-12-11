@@ -48,6 +48,10 @@ class TierLimits:
     max_agents: int = 3
     max_mcp_connectors: int = 1
     persistent_keyring: bool = False  # FileKeyRing vs in-memory keys
+    # Post-quantum-only request auth: credentials must advertise a
+    # non-classical signing algorithm and every request must carry the
+    # full signature map. Paid tiers only (vexinter-pro).
+    pqc_only: bool = False
 
     @property
     def unlimited_tasks(self) -> bool:

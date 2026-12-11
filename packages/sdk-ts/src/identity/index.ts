@@ -385,7 +385,8 @@ export function buildAuthHeaders(
   const bodyHash = sha256Hex(body);
 
   const material = `${method}|${path}|${bodyHash}|${ts}|${seq}`;
-  const signature = sign(credentials.keys.signing_priv, new TextEncoder().encode(material));
+  const materialBytes = new TextEncoder().encode(material);
+  const signature = sign(credentials.keys.signing_priv, materialBytes);
 
   const headers: Record<string, string> = {
     'X-Vex-Credential': credentials.credential_id,
@@ -394,6 +395,17 @@ export function buildAuthHeaders(
     'X-Vex-Signature': toBase64(signature),
     'Content-Type': 'application/json'
   };
+
+  // Algorithm-tagged signature map: the server verifies EVERY signing
+  // algorithm the credential advertises, so hybrid credentials must
+  // send both. X-Vex-Signature stays for backward compatibility with
+  // servers that predate the map.
+  const sigMap: Record<string, string> = { ed25519: toBase64(signature) };
+  if (credentials.keys.pqc) {
+    sigMap.mldsa65 = toBase64(
+      pqcSign(credentials.keys.pqc.signing_priv_jwk, materialBytes));
+  }
+  headers['X-Vex-Signatures'] = JSON.stringify(sigMap);
 
   if (adminToken) {
     headers['X-Vex-Admin'] = adminToken;

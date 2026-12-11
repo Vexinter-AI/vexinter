@@ -551,6 +551,22 @@ def make_app(
         except ImportError:
             pass
 
+    # Post-quantum-only request auth is a paid-tier capability
+    # (TierLimits.pqc_only, registered by vexinter-pro) activated by the
+    # operator with VEXINTER_PQC_ONLY=1. When set, every credential must
+    # advertise a non-classical signing algorithm and every request
+    # must carry the X-Vex-Signatures map covering all of them; the
+    # legacy Ed25519-only header path is rejected. Fail-closed: the env
+    # flag on a plan without the feature refuses to start, same rule as
+    # VEXINTER_KEYRING_DIR.
+    _pqc_only = os.environ.get("VEXINTER_PQC_ONLY") == "1"
+    if _pqc_only and not getattr(
+            _plan_limits(license_client, dev_mode), "pqc_only", False):
+        raise RuntimeError(
+            "VEXINTER_PQC_ONLY=1 requires a plan with post-quantum-only "
+            "authentication (Professional or Business). Refusing to "
+            "fall back to classical-only request signatures.")
+
     _keyring_state = "none"
     keyring_dir = os.environ.get("VEXINTER_KEYRING_DIR")
     if keyring_dir:
@@ -839,14 +855,33 @@ def make_app(
             f"{hashlib.sha256(body).hexdigest()}|{ts_h}|{seq_h}"
         )
         try:
-            from vexinter.identity.pqc import decode_key_blob
-            _sign_pubs = decode_key_blob(cred.signing_pub or "", "signing")
-            Ed25519PublicKey.from_public_bytes(
-                _sign_pubs["ed25519"]).verify(
-                b64d(sig or ""), material.encode()
+            from vexinter.identity.pqc import (
+                decode_key_blob,
+                verify_signature_map,
             )
+            _sign_pubs = decode_key_blob(cred.signing_pub or "", "signing")
+            sig_map_h = request.headers.get("X-Vex-Signatures")
+            if sig_map_h is not None:
+                sig_map = json.loads(sig_map_h)
+                if not isinstance(sig_map, dict):
+                    raise ValueError("malformed signature map")
+                verify_signature_map(
+                    cred.signing_pub or "", sig_map, material.encode())
+            else:
+                if _pqc_only:
+                    raise HTTPException(
+                        401, "post-quantum request signatures required")
+                Ed25519PublicKey.from_public_bytes(
+                    _sign_pubs["ed25519"]).verify(
+                    b64d(sig or ""), material.encode()
+                )
         except (InvalidSignature, ValueError, KeyError):
             raise HTTPException(401, "invalid signature")
+        if _pqc_only:
+            from vexinter.identity.pqc import has_pqc_signing as _has_pqc
+            if not _has_pqc(cred.signing_pub or ""):
+                raise HTTPException(
+                    403, "credential lacks post-quantum signing keys")
         try:
             if abs(time.time() - float(ts_h or "")) > MAX_SKEW_S:
                 raise HTTPException(401, "timestamp outside window")
@@ -2101,6 +2136,12 @@ def make_app(
 
         if _p is None:
             raise HTTPException(400, "rotation requires a credential")
+        if _pqc_only:
+            from vexinter.identity.pqc import has_pqc_signing
+            if not has_pqc_signing(b.signing_pub):
+                raise HTTPException(
+                    422, "the current plan requires credentials with "
+                    "post-quantum signing keys")
         try:
             nueva = rt.identity.rotate_credential(
                 _p.credential_id, b.signing_pub, b.encryption_pub
@@ -2685,6 +2726,12 @@ def make_app(
 
     @app.post("/v1/identity/credentials", dependencies=[Depends(require_admin)])
     def issue(b: CredIssueBody):
+        if _pqc_only:
+            from vexinter.identity.pqc import has_pqc_signing
+            if not has_pqc_signing(b.signing_pub):
+                raise HTTPException(
+                    422, "the current plan requires credentials with "
+                    "post-quantum signing keys")
         try:
             return rt.identity.issue_credential(
                 b.instance_id, b.signing_pub, b.encryption_pub
