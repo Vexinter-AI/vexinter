@@ -1036,10 +1036,10 @@ Every accepted task is also metered under a subscriber bucket:
 tenant-bound agents count against their `tenant_id` with the plan
 mapped from the tenant tier; everyone else counts against the
 credential's email, or `VEXINTER_DEFAULT_SUBSCRIBER_EMAIL` /
-`community@vexinter.com` as fallback. When the resolved plan defines a
-monthly task limit (paid tiers), exceeding it rejects new tasks with
-`403`. Community has no monthly cap: usage is counted and reported
-but never blocks.
+`community@vexinter.com` as fallback. Task volume is unlimited on
+every plan: usage is counted and reported (and warned at 80/90/100%
+of any configured limit), and the hard-block path exists for plans
+that define a `monthly_task_limit`, but no current tier sets one.
 
 ### Authentication
 
