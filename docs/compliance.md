@@ -358,6 +358,15 @@ the Vexinter team, and no claim is made that post-hoc verification
 ([§9](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#9-what-is-claimed-and-what-is-not)).
 Read it as part of this threat model.
 
+The platform ships signals for the known blind spots of that model:
+`untouched` task queries diff declared-no-change state after
+execution, `step_ok` binds downstream checks to recorded upstream
+failures, verdict events carry verify-read deltas so stale reads are
+measurable, `/metrics` counts false negatives separately from false
+successes, and the condition helpers support mutation testing
+against recorded observations. They reduce the surface; they do not
+remove the requirement to author honest conditions.
+
 ---
 
 ## Deployment hardening notes
