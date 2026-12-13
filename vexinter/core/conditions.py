@@ -6,7 +6,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .crypto import canonical_json, hash_payload
-from .tools import Observation, SourceRouter
+from .events import now
+from .tools import Observation, SourceRouter, SourceUnavailable
 
 Outcome = Literal["met", "not_met", "inconclusive"]
 
@@ -72,6 +73,9 @@ def validate_condition(node) -> None:
     elif op == "snapshot_changed":
         _require(node, "system", "query")
         _allow(node, {"op", "system", "query", "ignore"})
+    elif op == "step_ok":
+        _require(node, "step")
+        _allow(node, {"op", "step"})
     else:
         raise ConditionError(f"disallowed operation: {op!r}")
 
@@ -135,12 +139,17 @@ class NodeResult(BaseModel):
             out.extend(c.flatten())
         return out
 
-    def evidence_summary(self, privacy_salt: str | None = None) -> list[dict]:
+    def evidence_summary(self, privacy_salt: str | None = None,
+                         action_ts: datetime | None = None) -> list[dict]:
         """Metadata for each read for the record: source,
         consistency and hash of what was observed. NEVER the content: the
         record is append-only and redaction does not exist yet.
 
         Allows injecting an optional privacy_salt to avoid dictionary attacks.
+        When `action_ts` is given (the last state-changing event), each
+        entry also carries `read_delta_s`: how long after the action this
+        particular read happened, so replica lag and delayed observers
+        are measurable per check.
         """
         import secrets
         salt = privacy_salt or secrets.token_hex(16)
@@ -151,14 +160,22 @@ class NodeResult(BaseModel):
                 h = hash_payload({"observed": ev.observed, "salt": salt})
             except Exception:  # noqa: BLE001 - error boundary: converted into result/log
                 h = None
+            read_delta = None
+            if action_ts is not None and ev.observed_at is not None:
+                try:
+                    read_delta = (ev.observed_at - action_ts).total_seconds()
+                except Exception:  # noqa: BLE001 - mixed tz: skip metric
+                    read_delta = None
             out.append({"op": self.op, "system": ev.system,
                         "source": ev.source, "consistency": ev.consistency,
                         "observed_at": (ev.observed_at.isoformat()
                                         if ev.observed_at else None),
+                        "read_delta_s": read_delta,
                         "observed_hash": h, "note": ev.note,
                         "privacy_salt_used": bool(salt)})
         for c in self.children:
-            out.extend(c.evidence_summary(privacy_salt=salt))
+            out.extend(c.evidence_summary(
+                privacy_salt=salt, action_ts=action_ts))
         return out
 
 
@@ -233,6 +250,7 @@ def eval_condition(node: dict, ctx: EvalContext, router: SourceRouter,
     if op == "field_equals": return _leaf_field_equals(node, ctx)
     if op == "var_equals": return _leaf_var_equals(node, ctx)
     if op == "snapshot_changed": return _leaf_snapshot_changed(node, ctx, router)
+    if op == "step_ok": return _leaf_step_ok(node, ctx)
     raise ConditionError(f"unknown operation: {op}")
 
 
@@ -394,6 +412,32 @@ def _leaf_var_equals(node, ctx):
                       detail=f"{a!r} vs {b!r}", sensitive=True)
 
 
+def _leaf_step_ok(node, ctx):
+    """Propagates an upstream step's reported failure as a first-class
+    gate for multi-step plans. 'met' means only "the step did not
+    report failure"; it is NOT proof the work happened, pair it with
+    independent conditions for that. A reported failure always yields
+    'not_met', so a broken upstream step fails verification instead of
+    letting downstream conditions pass on garbage input."""
+    steps = ctx.bindings.get("steps")
+    step = node["step"]
+    if not isinstance(steps, dict) or step not in steps:
+        return NodeResult(op="step_ok", outcome="inconclusive",
+                          reason="step_missing",
+                          detail=f"step '{step}' has no recorded result")
+    entry = steps[step]
+    ok = entry.get("ok") if isinstance(entry, dict) else None
+    if ok is None:
+        return NodeResult(op="step_ok", outcome="inconclusive",
+                          reason="no_result",
+                          detail=f"step '{step}' has no ok flag")
+    return NodeResult(
+        op="step_ok",
+        outcome="met" if ok else "not_met",
+        detail=(f"step '{step}' did not report a failure" if ok
+                else f"step '{step}' reported failure"))
+
+
 def _leaf_snapshot_changed(node, ctx, router):
     """Comparison against the initial snapshot."""
     system = node["system"]
@@ -433,3 +477,97 @@ def _same(a, b, ignore=frozenset()):
         kb = {k for k in b if k not in ignore}
         return ka == kb and all(_same(a[k], b[k], ignore) for k in ka)
     return a == b
+
+
+# === Condition mutation testing ===
+#
+# Answers "how much of this verdict depends on each clause": remove one
+# clause at a time and re-evaluate. On a corpus of known-bad runs, a
+# mutation that flips not_met -> met marks a load-bearing clause; a
+# condition whose mutations never flip is robust to clause quality.
+
+
+def condition_mutations(node: dict) -> list[dict]:
+    """Single-clause removals of a condition tree.
+
+    Every direct argument of an `all`/`any` node (with siblings present)
+    is a clause: removing it yields one mutated condition. Mutations
+    inside composite children (`all`/`any`/`not`/`within_window`) are
+    propagated upward. A leaf that is the sole content of a wrapper
+    produces no mutation, there is no clause list to remove it from.
+    """
+    def variants(n):
+        if not isinstance(n, dict):
+            return []
+        op = n.get("op")
+        res = []
+        if op in ("all", "any") and isinstance(n.get("args"), list):
+            args = n["args"]
+            if len(args) > 1:
+                for i in range(len(args)):
+                    res.append({**n, "args": args[:i] + args[i + 1:]})
+            for i, sub in enumerate(args):
+                if isinstance(sub, dict) and sub.get("op") not in (
+                        "exists", "count", "field_equals", "var_equals",
+                        "snapshot_changed", "step_ok"):
+                    for m in variants(sub):
+                        res.append({**n, "args": [
+                            m if j == i else a
+                            for j, a in enumerate(args)]})
+        elif op in ("not", "within_window") and isinstance(n.get("arg"), dict):
+            for m in variants(n["arg"]):
+                res.append({**n, "arg": m})
+        return res
+    return variants(node)
+
+
+def mutation_report(node: dict, evaluate) -> dict:
+    """Evaluates the condition and each single-clause removal.
+
+    `evaluate` is a callable `condition -> outcome` (e.g. a closure
+    over `eval_condition` with a recorded router). Returns the baseline
+    outcome, per-mutation outcomes and the flip rate: the fraction of
+    removals that changed the verdict. Run it against known-bad
+    corpora to measure how much of a "clean" score depends on clause
+    quality rather than the mechanism.
+    """
+    baseline = evaluate(node)
+    results = []
+    flips = 0
+    for m in condition_mutations(node):
+        try:
+            outcome = evaluate(m)
+        except Exception as e:  # noqa: BLE001 - error boundary: reported
+            outcome = f"error: {e}"
+        flipped = outcome != baseline
+        flips += int(flipped)
+        results.append({"condition": m, "outcome": outcome,
+                        "flipped": flipped})
+    return {"baseline": baseline, "mutations": len(results), "flips": flips,
+            "flip_rate": (flips / len(results)) if results else None,
+            "results": results}
+
+
+class _RecordedRouter:
+    """Duck-typed SourceRouter backed by recorded observations, for
+    evaluating or mutation-testing conditions without live systems.
+    Keys are `snapshot_key(system, query)`; missing keys raise
+    SourceUnavailable so they surface as 'unavailable' like a real
+    source outage."""
+
+    def __init__(self, observations: dict[str, Any]):
+        self._obs = observations
+
+    def observe(self, system: str, query: dict) -> Observation:
+        key = snapshot_key(system, query)
+        if key not in self._obs:
+            raise SourceUnavailable(
+                f"no recorded observation: {system} "
+                f"{canonical_json(query)}")
+        return Observation(data=self._obs[key], observed_at=now(),
+                           source="recorded", consistency="strong")
+
+
+def recorded_router(observations: dict[str, Any]) -> _RecordedRouter:
+    """`observations` maps `snapshot_key(system, query)` -> observed data."""
+    return _RecordedRouter(observations)

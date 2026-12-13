@@ -19,6 +19,11 @@ class TaskRun(BaseModel):
     credential_id: str | None = None
     input: dict = Field(default_factory=dict)
     pre_snapshot: dict[str, Observation] = Field(default_factory=dict)
+    # Queries declared "must not change" by the task creator: the
+    # verifier re-reads them post-execution and diffs against
+    # pre_snapshot, failing the verdict on undeclared side effects.
+    # Entries: {"system": str, "query": dict, "ignore": [str]?}.
+    untouched: list[dict] = Field(default_factory=list)
     collaborators: list[str] = Field(default_factory=list)
     budget: Budget | None = None
     completed: bool = False

@@ -58,8 +58,8 @@ class Task:
     """Supervised task context with FinOps support."""
 
     def __init__(self, rt: LocalRuntime, *, agent, objective, condition=None,
-                 input=None, snapshot=None, principal=None, budget=None,
-                 condition_template=None):
+                 input=None, snapshot=None, untouched=None, principal=None,
+                 budget=None, condition_template=None):
         self._rt = rt
         self.principal = principal
         self.agent = principal.agent_id if principal else agent
@@ -70,6 +70,7 @@ class Task:
         self.condition, self.input = condition, (input or {})
         self._condition_template = condition_template
         self.snapshot = snapshot or []
+        self.untouched = untouched or []
         self.budget = budget
         self._run: TaskRun | None = None
         self._last_verdict = None
@@ -121,6 +122,25 @@ class Task:
                 type=EventType.STATE_OBSERVED, task_id=run.task_id,
                 execution_id=run.execution_id,
                 payload={"tag": "pre", "system": s["system"], "query": q,
+                         "observed": obs.data,
+                         "consistency": obs.consistency}), stream=run.stream)
+        for u in self.untouched:
+            if (not isinstance(u, dict) or "system" not in u
+                    or "query" not in u):
+                raise ConditionError(
+                    "untouched entries need 'system' and 'query'")
+            q = substitute_refs(u["query"], ectx)
+            entry = {"system": u["system"], "query": q}
+            if u.get("ignore"):
+                entry["ignore"] = list(u["ignore"])
+            obs = rt.router.observe(u["system"], q)
+            run.pre_snapshot[snapshot_key(u["system"], q)] = obs
+            run.untouched.append(entry)
+            rt.store.append(EventDraft(
+                type=EventType.STATE_OBSERVED, task_id=run.task_id,
+                execution_id=run.execution_id,
+                payload={"tag": "untouched_pre", "system": u["system"],
+                         "query": q, "ignore": entry.get("ignore"),
                          "observed": obs.data,
                          "consistency": obs.consistency}), stream=run.stream)
 
@@ -599,14 +619,16 @@ class Vexinter:
         return self._rt.condition_templates
 
     def task(self, *, agent, objective, condition=None, input=None,
-             snapshot=None, principal=None, credentials=None,
+             snapshot=None, untouched=None, principal=None, credentials=None,
              condition_template=None) -> Task | RemoteTask:
         if self._remote is not None:
             from .remote import RemoteTask
             return RemoteTask(self._remote, agent=agent, objective=objective,
                               condition=condition, input=input,
-                              snapshot=snapshot, credentials=credentials,
+                              snapshot=snapshot, untouched=untouched,
+                              credentials=credentials,
                               condition_template=condition_template)
         return Task(self._rt, agent=agent, objective=objective,
                     condition=condition, input=input, snapshot=snapshot,
-                    principal=principal, condition_template=condition_template)
+                    untouched=untouched, principal=principal,
+                    condition_template=condition_template)

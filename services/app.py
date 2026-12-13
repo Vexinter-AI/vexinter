@@ -93,6 +93,12 @@ class TaskBody(BaseModel):
     condition_template: str | None = None
     input: dict = Field(default_factory=dict)
     snapshot: list[dict] = Field(default_factory=list)
+    # Queries expected NOT to change during the task: each entry is
+    # {"system", "query", "ignore"?} and is snapshotted at creation;
+    # the verifier re-reads them after execution and a diff fails the
+    # verdict as an undeclared side effect. Complements `snapshot`,
+    # which only feeds snapshot_changed conditions written explicitly.
+    untouched: list[dict] = Field(default_factory=list)
     # Idempotent creation: a client retrying after a network cut reuses
     # the same key and gets the SAME task back, no double quota.
     idempotency_key: str | None = Field(default=None, max_length=200)
@@ -1349,6 +1355,34 @@ def make_app(
                         "tag": "pre",
                         "system": s["system"],
                         "query": q,
+                        "observed": obs.data,
+                        "consistency": obs.consistency,
+                    },
+                ),
+                stream=run.stream,
+            )
+        for u in b.untouched:
+            if (not isinstance(u, dict) or "system" not in u
+                    or "query" not in u):
+                raise HTTPException(
+                    422, "untouched entries need 'system' and 'query'")
+            q = substitute_refs(u["query"], ectx)
+            entry = {"system": u["system"], "query": q}
+            if u.get("ignore"):
+                entry["ignore"] = list(u["ignore"])
+            obs = rt.router.observe(u["system"], q)
+            run.pre_snapshot[snapshot_key(u["system"], q)] = obs
+            run.untouched.append(entry)
+            rt.store.append(
+                EventDraft(
+                    type=EventType.STATE_OBSERVED,
+                    task_id=run.task_id,
+                    execution_id=run.execution_id,
+                    payload={
+                        "tag": "untouched_pre",
+                        "system": u["system"],
+                        "query": q,
+                        "ignore": entry.get("ignore"),
                         "observed": obs.data,
                         "consistency": obs.consistency,
                     },

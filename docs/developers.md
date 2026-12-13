@@ -380,10 +380,11 @@ two kinds of nodes behave very differently:
 - **Query leaves** (`exists`, `count`, `snapshot_changed`) are the
   only nodes that talk to your adapters. Every check against the
   outside world starts here.
-- **Binding inspectors** (`field_equals`, `var_equals`) do not query
-  anything. They read fields of records already fetched by an
-  `exists`/`count` and compare them, which is why they can only run
-  on values an earlier leaf bound.
+- **Binding inspectors** (`field_equals`, `var_equals`, `step_ok`)
+  do not query anything. They read fields of records already
+  fetched by an `exists`/`count` (or the recorded result of a plan
+  step) and compare them, which is why they can only run on values
+  an earlier leaf or step bound.
 
 A useful sketch, one line per leaf:
 
@@ -603,6 +604,71 @@ it compares the query result against the snapshot taken when the
 task started, so "agent did something" becomes "state actually
 differs from before".
 
+### Verification quality signals
+
+Five mechanisms keep the verdict honest about its own blind spots.
+
+**Untouched scope (state diff).** Conditions only cover what you
+thought to enumerate. The task-level `untouched` field declares
+queries that must NOT change during execution:
+
+```python
+with vex.task(agent="bot", objective="o", condition=COND,
+              input={...},
+              untouched=[{"system": "crm",
+                          "query": {"type": "customer",
+                                    "where": {"email": "other@x.com"}},
+                          "ignore": ["last_seen"]}]) as t:
+    ...
+```
+
+At creation each entry is snapshotted like `snapshot`; at
+verification the verifier re-reads it and diffs against the
+baseline. Any change fails the verdict as an undeclared side
+effect, even when every written condition passes. Entries without
+a strong-consistency baseline come back `inconclusive`, not
+`not_met`. Use it for sibling records, shared counters and any
+state the task has no business touching.
+
+**Upstream failures (`step_ok`).** Conditions that only check
+existence and counts pass on garbage input: a fetch that returned
+403, a wrapper that produced empty text, a model that invented
+values. `step_ok` binds a downstream check to the recorded result
+of an upstream plan step:
+
+```json
+{"op": "step_ok", "step": "fetch_pdf"}
+```
+
+`met` means only "the step did not report failure"; pair it with
+independent conditions for proof the work happened. A reported
+failure always yields `not_met`. In `run_plan` executions the
+`steps` binding is populated automatically; in ad-hoc verifies,
+pass `bindings={"steps": {...}}`.
+
+**Verify-read delta.** Every `VERIFIER_VERDICT` event records
+`verify_read_delta_s` (time between the last state-changing event
+and the verdict) and `last_action_ts`; each evidence entry carries
+its own `read_delta_s`. Large deltas flag verdicts resting on
+stale reads: replica lag, delayed observers, a slow adapter. When
+a verdict surprises you, check these before doubting the
+condition.
+
+**False-negative metric.** `/metrics` reports
+`false_negatives_detected` next to `false_successes_detected`: an
+execution where a tool reported failure but the verdict still
+came back `met`. That is the duplicate-work signal (retries and
+double writes), counted separately because it costs operations,
+not silent bad state.
+
+**Condition-mutation testing.** `condition_mutations`,
+`mutation_report` and `recorded_router` (all in
+`vexinter.core.conditions`) let you measure how much of a verdict
+depends on each clause without live systems: drop one clause at a
+time, replay recorded observations, count flips. On a corpus of
+known-bad runs, mutations that never flip mark clauses that carry
+no weight; run it before trusting a condition in production.
+
 ### Handling inconclusive verdicts
 
 `inconclusive` is not a failure and not a pass: the verifier could
@@ -696,7 +762,10 @@ no-progress pattern. Two consequences:
 Before deploying a condition to production:
 
 - [ ] No assertion reads `steps` or any tool/agent-reported field
+      (except deliberate `step_ok` gates on upstream failures)
 - [ ] Every `system` query is scoped to this task's entities
+- [ ] Sibling/shared state the task must not touch is declared in
+      `untouched`
 - [ ] Cardinality is asserted wherever duplicates are possible
 - [ ] Relations between records use `var_equals`, not just presence
 - [ ] Absence guarantees are expressed with `not`
@@ -1071,7 +1140,7 @@ Three credential types, used in different planes:
 
 | Method & path | Purpose |
 | --- | --- |
-| `POST /v1/tasks` | Create a task (`idempotency_key`, `budget`, `condition`, `input`) |
+| `POST /v1/tasks` | Create a task (`idempotency_key`, `budget`, `condition`, `input`, `snapshot`, `untouched`) |
 | `GET /v1/tasks/{id}` | Task state and verdict |
 | `POST /v1/tasks/{id}/invoke` | Invoke a declared tool inside the task |
 | `POST /v1/tasks/{id}/verify` | Evaluate the condition → verdict |

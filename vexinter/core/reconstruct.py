@@ -59,13 +59,21 @@ class ServerRuntime(LocalRuntime):
         for e in self.store.query(EventQuery(
                 types={EventType.STATE_OBSERVED}, limit=1_000_000)):
             p = e.payload or {}
-            if p.get("tag") != "pre" or e.task_id not in runs:
+            owner = runs.get(e.task_id or "")
+            if owner is None:
                 continue
-            key = f"{p.get('system')}|{canonical_json(p.get('query') or {})}"
-            runs[e.task_id].pre_snapshot[key] = Observation(
-                data=p.get("observed"), observed_at=e.ts,
-                source=str(p.get("system")),
-                consistency=p.get("consistency", "strong"))
+            if p.get("tag") == "untouched_pre":
+                entry = {"system": p.get("system"),
+                         "query": p.get("query") or {}}
+                if p.get("ignore"):
+                    entry["ignore"] = p["ignore"]
+                owner.untouched.append(entry)
+            elif p.get("tag") == "pre":
+                key = f"{p.get('system')}|{canonical_json(p.get('query') or {})}"
+                owner.pre_snapshot[key] = Observation(
+                    data=p.get("observed"), observed_at=e.ts,
+                    source=str(p.get("system")),
+                    consistency=p.get("consistency", "strong"))
         for e in self.store.query(EventQuery(
                 types={EventType.TASK_ASSIGNED}, limit=1_000_000)):
             p = e.payload or {}

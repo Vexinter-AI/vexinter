@@ -25,10 +25,20 @@ def compute_metrics(store) -> dict:
                       for evs in by_exec.values())
 
     false_successes = 0
+    false_negatives = 0
     for evs in by_exec.values():
         tool_success = any(
             e.type == EventType.TOOL_RETURNED and e.payload and e.payload.get("ok")
             for e in evs)
+        tool_failure = any(
+            e.type == EventType.TOOL_RETURNED and e.payload
+            and e.payload.get("ok") is False
+            for e in evs)
+        met_verdict = any(
+            e.type == EventType.VERIFIER_VERDICT and e.payload
+            and e.payload.get("status") == "met"
+            and e.payload.get("scope", "task") == "task"
+            for e in evs)                                    
         not_met_verdict = any(
             e.type == EventType.VERIFIER_VERDICT and e.payload
             and e.payload.get("status") == "not_met"
@@ -36,6 +46,12 @@ def compute_metrics(store) -> dict:
             for e in evs)                                   
         if tool_success and not_met_verdict:
             false_successes += 1
+        # Reported failure but the work verifiably happened: the
+        # duplicate-work signal. Counted separately from false success
+        # because it is a different operational cost (retries and
+        # double writes, not silent bad state).
+        if tool_failure and met_verdict:
+            false_negatives += 1
 
     c = Counter(e.type for e in events)
     
@@ -49,6 +65,7 @@ def compute_metrics(store) -> dict:
         "executions": len(by_exec),
         "final_states": dict(final),
         "false_successes_detected": false_successes,
+        "false_negatives_detected": false_negatives,
         "discrepancies": c[EventType.DISCREPANCY_DETECTED],
         "retries_or_compensations": c[EventType.RECOVERY_EXECUTED],
         "human_decisions_requested": c[EventType.HUMAN_DECISION_REQUESTED],

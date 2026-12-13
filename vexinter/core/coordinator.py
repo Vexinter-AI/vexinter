@@ -114,7 +114,8 @@ class Coordinator:
             i += 1
 
         if i == len(order):                     
-            v = self._verifier.verify(run)
+            v = self._verifier.verify(
+                run, extra_bindings={"steps": done})
             target = state_from_verdict(v.status, v.provisional)
             if self._tracker.can(run.execution_id, target):
                 self._tracker.transition(run, target,

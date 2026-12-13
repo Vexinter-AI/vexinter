@@ -216,10 +216,11 @@ class _ToolNamespace:
 
 
 def _task_create_body(*, agent, objective, condition, input, snapshot,
-                      idempotency_key, budget, condition_template=None) -> dict:
+                      untouched=None, idempotency_key=None, budget=None,
+                      condition_template=None) -> dict:
     """POST /v1/tasks payload, including optional idempotency key,
-    condition-template reference and per-task budget/guardrail overrides
-    (Budget instance or dict)."""
+    condition-template reference, untouched-scope queries and
+    per-task budget/guardrail overrides (Budget instance or dict)."""
     body = {
         "agent": agent,
         "objective": objective,
@@ -227,6 +228,8 @@ def _task_create_body(*, agent, objective, condition, input, snapshot,
         "input": input,
         "snapshot": snapshot,
     }
+    if untouched:
+        body["untouched"] = untouched
     if condition_template is not None:
         body["condition_template"] = condition_template
     if idempotency_key:
@@ -255,6 +258,7 @@ class RemoteTask:
         condition,
         input=None,
         snapshot=None,
+        untouched=None,
         credentials=None,
         idempotency_key=None,
         budget=None,
@@ -263,6 +267,7 @@ class RemoteTask:
         self._rt, self.agent = rt, agent
         self.objective, self.condition = objective, condition
         self.input, self.snapshot = (input or {}), (snapshot or [])
+        self.untouched = untouched or []
         self._creds = credentials
         self._idempotency_key = idempotency_key
         self._budget = budget
@@ -278,7 +283,7 @@ class RemoteTask:
             _task_create_body(
                 agent=self.agent, objective=self.objective,
                 condition=self.condition, input=self.input,
-                snapshot=self.snapshot,
+                snapshot=self.snapshot, untouched=self.untouched,
                 idempotency_key=self._idempotency_key,
                 budget=self._budget,
                 condition_template=self._condition_template),
@@ -732,6 +737,7 @@ class AsyncRemoteTask:
         condition,
         input=None,
         snapshot=None,
+        untouched=None,
         credentials=None,
         idempotency_key=None,
         budget=None,
@@ -740,6 +746,7 @@ class AsyncRemoteTask:
         self._rt, self.agent = rt, agent
         self.objective, self.condition = objective, condition
         self.input, self.snapshot = (input or {}), (snapshot or [])
+        self.untouched = untouched or []
         self._creds = credentials
         self._idempotency_key = idempotency_key
         self._budget = budget
@@ -755,7 +762,7 @@ class AsyncRemoteTask:
             _task_create_body(
                 agent=self.agent, objective=self.objective,
                 condition=self.condition, input=self.input,
-                snapshot=self.snapshot,
+                snapshot=self.snapshot, untouched=self.untouched,
                 idempotency_key=self._idempotency_key,
                 budget=self._budget,
                 condition_template=self._condition_template),
