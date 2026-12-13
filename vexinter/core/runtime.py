@@ -151,11 +151,8 @@ class LocalRuntime:
                 )
                 redis_client = None
         
-        self.rate_limiter = RateLimiter(
-            rate_limit_rps, 
-            rate_limit_burst,
-            redis_client=redis_client
-        )
+        self.rate_limiter = self._build_rate_limiter(
+            rate_limit_rps, rate_limit_burst, redis_client)
 
         # Circuit breakers for external adapters - Redis support
         self.circuit_breakers: dict[str, CircuitBreaker] = {}
@@ -163,6 +160,31 @@ class LocalRuntime:
 
         # Prometheus metrics
         self.metrics = prometheus_metrics
+
+    @staticmethod
+    def _store_is_durable(store) -> bool:
+        """True when the event store is shared across processes
+        (Postgres), the signal that per-client limits must be
+        event-sourced to survive N replicas."""
+        try:
+            from ..store_pg import PostgresEventStore
+            return isinstance(store, PostgresEventStore)
+        except ImportError:
+            return False
+
+    def _build_rate_limiter(self, rate: float, burst: int, redis_client):
+        """Picks the rate-limit backend:
+        VEXINTER_RATE_LIMIT_BACKEND=redis|store|memory (default auto:
+        Redis when VEXINTER_REDIS_URL connects, the event store when it
+        is Postgres-backed, in-memory otherwise)."""
+        from .observability import DistributedRateLimiter
+        backend = os.environ.get(
+            "VEXINTER_RATE_LIMIT_BACKEND", "auto").lower()
+        if backend == "store" or (
+                backend == "auto" and redis_client is None
+                and self._store_is_durable(self.store)):
+            return DistributedRateLimiter(self.store, rate, burst)
+        return RateLimiter(rate, burst, redis_client=redis_client)
 
     def _shutdown_handler(self):
         """Graceful shutdown handler."""

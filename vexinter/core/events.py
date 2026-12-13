@@ -54,6 +54,7 @@ class EventType(str, Enum):
     # FinOps & Loop Detection telemetry (Phase 1)
     COST_EVENT               = "cost.event"
     BUDGET_TRACK             = "budget.track"
+    RATE_TRACK               = "rate.track"
     LOOP_DETECTED            = "loop.detected"
     EXECUTION_LIMIT_EXCEEDED = "execution.limit_exceeded"
     # Human-in-the-Loop (Phase 2)
@@ -79,6 +80,7 @@ class EventType(str, Enum):
 # Export constants for compatibility
 COST_EVENT = EventType.COST_EVENT
 BUDGET_TRACK = EventType.BUDGET_TRACK
+RATE_TRACK = EventType.RATE_TRACK
 LOOP_DETECTED = EventType.LOOP_DETECTED
 HITL_REQUESTED = EventType.HITL_REQUESTED
 HITL_RESOLVED = EventType.HITL_RESOLVED

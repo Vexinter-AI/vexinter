@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -516,6 +517,157 @@ class RateLimiter:
             return False, {"remaining": 0, "retry_after": retry_after}
 
 
+class DistributedRateLimiter:
+    """Event-sourced fixed-window rate limiter for multi-replica
+    deployments without Redis.
+
+    Same contract as `RateLimiter.allow`, different backend: allowed
+    requests are counted in per-client windows and flushed to the
+    event log as `rate.track` events (one event per flush interval per
+    process, batched across clients). Every replica folds those events
+    back, so the cap holds across N workers sharing the store. Client
+    ids are hashed before they reach the log (PII-free, like the
+    budget ledger).
+
+    Semantics: fixed windows of `window_s` seconds (default
+    burst/rate, so each window admits `burst` requests and the
+    sustained rate is `rate` rps). Approximation vs the token bucket:
+    a client can spend a full window's budget at the boundary, so
+    instantaneous bursts reach ~2x `burst`; sustained throughput is
+    exact. Cross-replica counts lag by up to `refresh_s` + `flush_s`,
+    so overshoot is bounded by roughly one window per replica.
+    """
+
+    def __init__(
+        self,
+        store: Any,
+        rate: float = 100,
+        burst: int = 20,
+        *,
+        window_s: float | None = None,
+        refresh_s: float = 0.5,
+        flush_s: float = 1.0,
+    ):
+        self.rate = rate
+        self.burst = burst
+        self.store = store
+        self.window_s = window_s if window_s and window_s > 0 else (
+            burst / rate if rate > 0 else 1.0)
+        self.refresh_s = refresh_s
+        self.flush_s = flush_s
+        self._capacity = (max(1, round(rate * self.window_s))
+                          if rate > 0 else max(1, int(burst)))
+        # client_hash -> {window_index: count} folded from the log
+        self._counts: dict[str, dict[int, int]] = {}
+        # client_hash -> {window_index: count} not yet flushed
+        self._pending: dict[str, dict[int, int]] = {}
+        self._own_ops: set[str] = set()
+        self._last_refresh = 0.0
+        # First flush waits a full interval: pending batches accumulate
+        # instead of emitting one event per early request.
+        self._last_flush = time.time()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _client_key(client_id: str) -> str:
+        from .crypto import sha256_hex
+        return sha256_hex(f"vexinter-rate-limit|{client_id}")[:32]
+
+    @staticmethod
+    def _window(ts: float, window_s: float) -> int:
+        return int(ts // window_s)
+
+    def _refresh(self, now: float) -> None:
+        """Folds rate.track events from other replicas into _counts."""
+        if now - self._last_refresh < self.refresh_s:
+            return
+        self._last_refresh = now
+        try:
+            from .events import EventType
+            from .store import EventQuery
+            evs = self.store.query(EventQuery(
+                types={EventType.RATE_TRACK},
+                since=datetime.fromtimestamp(
+                    now - 4 * self.window_s, UTC),
+                limit=100_000))
+        except Exception:  # noqa: BLE001 - degraded mode: local counts only
+            return
+        w_now = self._window(now, self.window_s)
+        keep = {w_now - 1, w_now, w_now + 1}
+        for ev in evs:
+            p = ev.payload or {}
+            op = p.get("op")
+            if op and op in self._own_ops:
+                continue
+            for b in p.get("buckets") or []:
+                w = b.get("w")
+                if w not in keep:
+                    continue
+                h = self._counts.setdefault(str(b.get("c")), {})
+                h[int(w)] = h.get(int(w), 0) + int(b.get("n") or 0)
+        # prune stale windows so the dict cannot grow unboundedly
+        for hk, wins in list(self._counts.items()):
+            for w in list(wins):
+                if w < w_now - 1:
+                    del wins[w]
+            if not wins:
+                del self._counts[hk]
+
+    def _flush(self, now: float) -> None:
+        """Writes pending counts as ONE rate.track event."""
+        if now - self._last_flush < self.flush_s or not self._pending:
+            return
+        self._last_flush = now
+        from .events import EventDraft, EventType, new_id
+        buckets = []
+        op_id = new_id("rl")
+        for h, wins in self._pending.items():
+            for w, n in wins.items():
+                buckets.append({"c": h, "w": int(w), "n": int(n)})
+        if not buckets:
+            return
+        try:
+            self.store.append(EventDraft(
+                type=EventType.RATE_TRACK,
+                payload={"v": 1, "op": op_id, "buckets": buckets}),
+                stream="rate_limit")
+            self._own_ops.add(op_id)
+        except Exception:  # noqa: BLE001 - pending stays for next flush
+            return
+        # Fold our own write immediately; refresh skips it via _own_ops.
+        for pk, wins in self._pending.items():
+            ck = self._counts.setdefault(pk, {})
+            for pw, pn in wins.items():
+                ck[pw] = ck.get(pw, 0) + pn
+        self._pending.clear()
+
+    def allow(self, client_id: str, tokens: int = 1) -> tuple[bool, dict]:
+        now = time.time()
+        w = self._window(now, self.window_s)
+        h = self._client_key(client_id)
+        with self._lock:
+            self._refresh(now)
+            self._flush(now)
+            shared = self._counts.get(h, {}).get(w, 0)
+            local = self._pending.get(h, {}).get(w, 0)
+            used = shared + local
+            if used + tokens <= self._capacity:
+                wins = self._pending.setdefault(h, {})
+                wins[w] = wins.get(w, 0) + tokens
+                remaining = self._capacity - used - tokens
+                return True, {
+                    "remaining": int(max(0, remaining)),
+                    "retry_after": 0,
+                    "backend": "store",
+                }
+            retry_after = max(0.0, (w + 1) * self.window_s - now)
+            return False, {
+                "remaining": 0,
+                "retry_after": retry_after,
+                "backend": "store",
+            }
+
+
 class ConfigValidator:
     """Configuration validator at startup."""
 
@@ -533,6 +685,8 @@ class ConfigValidator:
         "VEXINTER_LOG_JSON": lambda x: x in ("1", "true", "True"),
         "VEXINTER_RATE_LIMIT_RPS": float,
         "VEXINTER_RATE_LIMIT_BURST": int,
+        "VEXINTER_RATE_LIMIT_BACKEND": lambda x: x.lower() in (
+            "auto", "redis", "store", "memory"),
         "VEXINTER_REDIS_URL": str,
     }
 

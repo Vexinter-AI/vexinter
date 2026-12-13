@@ -1101,6 +1101,14 @@ for agents bound to a tenant). Long result sets are
 paginated where the endpoint supports it. Check `/openapi.json` for
 each operation's parameters.
 
+The per-client limiter picks its backend automatically: Redis when
+`VEXINTER_REDIS_URL` is set, the event store when the deployment is
+Postgres-backed (allowed requests are counted in fixed windows and
+flushed as batched `rate.track` events, so the cap holds across
+replicas without Redis), in-memory otherwise.
+`VEXINTER_RATE_LIMIT_BACKEND` (`auto`/`redis`/`store`/`memory`)
+overrides the selection.
+
 Every accepted task is also metered under a subscriber bucket:
 tenant-bound agents count against their `tenant_id` with the plan
 mapped from the tenant tier; everyone else counts against the
@@ -1213,6 +1221,7 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_LICENSE_MAX_STALE_S` | Max staleness when the endpoint is down (604800) |
 | `VEXINTER_DEFAULT_PLAN` | Plan override, honored only with `VEXINTER_DEV_MODE=1` |
 | `VEXINTER_RATE_LIMIT_RPS` / `VEXINTER_RATE_LIMIT_BURST` | Per-client API rate limit (100 / 20) |
+| `VEXINTER_RATE_LIMIT_BACKEND` | Rate-limit backend: `auto` (Redis → event store on Postgres → memory), `redis`, `store`, `memory` |
 | `VEXINTER_NOTIFY_WEBHOOK_URL` | Outbound notifications webhook (Slack-compatible) |
 | `VEXINTER_NOTIFY_EVENTS` | Comma-separated event types to notify (default: all noteworthy) |
 | `VEXINTER_ANCHOR_ALGORITHM` | Checkpoint anchor signature algorithm (`Ed25519` default, `ML-DSA-65`, `SLH-DSA-SHA2-128s` via `vexinter[slh]`) |

@@ -228,6 +228,17 @@ over `env_file`; a single-host `.env` is acceptable for development.
   through a single node or add a shared sequence store. The API
   itself is safe to replicate for authentication and replay
   protection (Postgres-backed sequence guard and rate limiting).
+- **Per-client rate limits are replica-safe.** With
+  `VEXINTER_REDIS_URL` the limiter is Redis-backed; without it, a
+  Postgres-backed store switches to the event-sourced backend:
+  allowed requests are counted in fixed windows and flushed to the
+  log as batched `rate.track` events (one per second per replica,
+  hashed client ids, no PII), which every replica folds back. The
+  cap holds across N workers; the trade-off is fixed-window
+  semantics (up to ~2x `burst` at a window boundary) and counts
+  that lag one flush interval. `VEXINTER_RATE_LIMIT_BACKEND`
+  (`auto`/`redis`/`store`/`memory`) overrides the selection;
+  embedded or in-memory deployments stay per-process.
 - **Execution guardrails and tenant quotas are store-backed.**
   `ExecutionBudgetTracker` (budget, steps, deadline, loop and
   no-progress accounting) persists a compact `budget.track` delta
