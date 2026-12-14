@@ -307,6 +307,32 @@ against a real self-hosted Invoice Ninja v5 with a local 4B model,
 claimed success on failures 42% of the time
 ([BENCHMARK.md §4.8](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#48-billing-domain-real-invoice-ninja-local-model)).
 
+**Runnable version.** `examples/billing_invoiceninja.py` runs the
+whole story in one file: a billing agent onboards a customer and
+issues an invoice under a condition that requires exactly one
+issued invoice, then a second scenario retries the invoice call and
+shows the verifier catching the real duplicate (`count=2,
+expected=1` → `not_met`).
+
+```bash
+git clone https://github.com/Vexinter-AI/vexinter
+cd vexinter
+pip install .
+python examples/billing_invoiceninja.py
+```
+
+With no configuration it runs against the in-memory demo systems,
+so the clone-to-verdict path takes about two minutes. Point it at a
+real Invoice Ninja v5 instance (self-hosted docker or cloud) with
+two env vars and the identical condition is evaluated against the
+live API:
+
+```bash
+export INVOICENINJA_URL=https://ninja.example.com
+export INVOICENINJA_API_TOKEN=...
+python examples/billing_invoiceninja.py
+```
+
 ---
 
 ## Designing verification conditions
