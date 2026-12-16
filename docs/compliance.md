@@ -18,7 +18,11 @@ the verification model, for security, legal and ops reviewers.
   configuration or client-side changes.
 - License documents are Ed25519-signed (v2: payload signed by a
   document key that is itself attested by a vendor **root key
-  compiled into the Pro binaries** at build time). This is the
+  compiled into the Pro binaries** at build time; v3, Business BYOK:
+  an optional customer-managed root sits between the vendor root and
+  the document keys, vendor-attested with a plan ceiling and expiry
+  so the customer can custody and rotate signing keys in their own
+  KMS). This is the
   enterprise guarantee: your infrastructure never has to trust an
   external verification service. Signature validation happens
   locally on every fetch, and the daily license check only refreshes

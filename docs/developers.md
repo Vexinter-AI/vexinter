@@ -1243,6 +1243,7 @@ Copy `.env.example` to `.env`. The essentials:
 | `VEXINTER_LICENSE_TOKEN` | Secret license/download token (Pro only) |
 | `VEXINTER_LICENSE_CACHE` | On-disk license cache path (Pro only) |
 | `VEXINTER_LICENSE_DOC` | Path to an installed offline license document; when set, no endpoint/id/token is needed (Pro only, Business) |
+| `VEXINTER_LICENSE_KEYRING` | Path to a signed trust-keyring document admitting additional vendor roots (Pro only) |
 | `VEXINTER_LICENSE_TTL_S` | License cache TTL before revalidation (86400) |
 | `VEXINTER_LICENSE_MAX_STALE_S` | Max staleness when the endpoint is down (604800) |
 | `VEXINTER_DEFAULT_PLAN` | Plan override, honored only with `VEXINTER_DEV_MODE=1` |
@@ -1268,6 +1269,37 @@ the license endpoint: the vendor delivers the signed document as a
 verified against the same vendor root key at startup and enforced
 until `status` or `valid_until` expires it; see the compliance tab
 for the revocation trade-off.
+
+**Customer-managed keys (BYOK, Business).** Business customers that
+must custody signing keys in their own KMS/HSM can hold a
+customer-managed root between the vendor root and the document keys
+(license doc format v3). Onboarding:
+
+1. The customer generates an Ed25519 root keypair in their KMS and
+   sends the **public** key to the vendor over a secure channel.
+2. The vendor attests it (`/admin` → Roots, or
+   `POST /admin/api/customer-roots/attest`) producing a signed
+   `root` block carrying `customer_id`, `max_plan` and `not_after`.
+3. The customer generates document keys and self-issues license
+   documents with `vexinter license issue <request.json>`; the
+   request carries only public material (`payload` + `root_block`),
+   the private keys come from `VEXINTER_LICENSE_DOC_KEY` and
+   `VEXINTER_LICENSE_ROOT_KEY` (base64 Ed25519 seeds) at issue time.
+4. The document is installed like any offline license
+   (`vexinter license install` or `VEXINTER_LICENSE_DOC`).
+
+The vendor attestation caps the effective plan at `max_plan` and
+expires at `not_after`; subscription events re-attest automatically,
+cancellation lets the block expire. The customer never needs the
+vendor's private keys and the vendor never sees the customer's.
+
+**Vendor root rotation.** Vendor document-trust roots rotate without
+a package release via a signed trust-keyring document
+(`kind: "trust_keyring"`): the compiled-in root signs the list of
+accepted roots, the instance loads it from `VEXINTER_LICENSE_KEYRING`,
+and documents chaining to any listed root verify. An invalid or
+expired keyring is ignored with a warning; the compiled root always
+keeps working.
 
 ---
 
