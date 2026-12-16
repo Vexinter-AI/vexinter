@@ -106,6 +106,7 @@ failure to pay for the subscription.
 | **Cost Control / Circuit Breaker** | Execution caps only | Basic budgets & guardrails | Advanced budgets & guardrail policies |
 | **Support**                 | Community (GitHub) | Email (48 business-hour SLA) | Priority / Slack (8 business-hour SLA) |
 | **Deployment**              | Docker Compose   | Docker Compose / Kubernetes | Assisted deployment (Helm, Terraform, multi-region on request) |
+| **License keys**            | Vendor-managed   | Vendor-managed   | Customer-managed (BYOK, KMS/HSM) |
 
 > **Note:** plans differentiate on **features** (agents, MCP
 > connectors, encrypted persistent memory, instance caps, support),
@@ -193,6 +194,14 @@ failure to pay for the subscription.
    verified locally by the runtime using an embedded public key and does
    not require connectivity to take effect. Requests may be sent to
    `billing@vexinter.com` with the customer id (`lic_…`).
+7. **Customer-managed license keys (BYOK):** Business customers may
+   custody license signing keys in their own KMS or HSM. The vendor
+   issues a signed attestation for the customer's root public key
+   carrying a plan ceiling and an expiry aligned to the billing
+   cycle; the customer then self-issues license documents within
+   those bounds, and the effective plan can never exceed the
+   attested ceiling. Requests may be sent to `billing@vexinter.com`
+   with the customer id (`lic_…`).
 
 ---
 
