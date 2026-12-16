@@ -122,6 +122,15 @@ def traced_verify(task, label: str):
         if v.detail:
             span.set_attribute("vexinter.verdict_detail",
                                str(v.detail)[:300])
+        # per-clause failures live in the verdict tree, not in detail:
+        # flatten and attach the not_met nodes so traces are self-contained
+        failing = [c for c in (v.tree.flatten() if v.tree else [])
+                   if c.get("outcome") == "not_met"]
+        if failing:
+            span.set_attribute(
+                "vexinter.failed_checks",
+                "; ".join(f"{c.get('op')}: {c.get('detail') or ''}"
+                          for c in failing)[:500])
         return v
 
 
