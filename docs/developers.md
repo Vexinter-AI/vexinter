@@ -333,6 +333,55 @@ export INVOICENINJA_API_TOKEN=...
 python examples/billing_invoiceninja.py
 ```
 
+### Certified connectors: Stripe, HubSpot, Salesforce
+
+Community edition also ships adapters for three hosted CRMs/billing
+APIs. Each implements the same `ToolAdapter` contract as Invoice
+Ninja: measured idempotency semantics, `IndeterminateOutcome` on
+network cuts and 5xx, `observe()` reads for the verifier, and an
+`adapters_from_env` factory for `VEXINTER_ADAPTERS`.
+
+| Connector | Systems exposed | Idempotency | Consistency |
+|---|---|---|---|
+| `vexinter.stripe` | `crm` (customers), `billing` (payment intents + refunds) | Native `Idempotency-Key` header on every write | strong |
+| `vexinter.hubspot` | `crm` (contacts) | Business: search-by-email before create, 409 confirmed by re-search | eventual (search index lags writes) |
+| `vexinter.salesforce` | `crm` (accounts) | Business: SOQL pre-check on `Name` (best-effort; `Name` is not unique) | strong |
+
+```bash
+# Stripe test mode (sk_test_...): customers + PaymentIntents,
+# pm_card_visa confirms succeed, refunds compensate.
+export VEXINTER_ADAPTERS=vexinter.stripe:adapters_from_env
+export STRIPE_SECRET_KEY=sk_test_...
+
+# HubSpot developer/test portal: Service Key (Settings >
+# Integrations > Service Keys) with contacts read/write scopes.
+export VEXINTER_ADAPTERS=vexinter.hubspot:adapters_from_env
+export HUBSPOT_PRIVATE_APP_TOKEN=<service-key>
+
+# Salesforce Developer Edition org: OAuth2. External Client Apps use
+# the client_credentials grant (enable "Client credentials flow" in
+# the app and pick the run-as user); legacy Connected Apps can use
+# SALESFORCE_GRANT=password with the security token appended to the
+# password.
+export VEXINTER_ADAPTERS=vexinter.salesforce:adapters_from_env
+export SALESFORCE_DOMAIN=mydomain.my.salesforce.com
+export SALESFORCE_CLIENT_ID=... SALESFORCE_CLIENT_SECRET=...
+export SALESFORCE_GRANT=client_credentials
+# SALESFORCE_USERNAME=... SALESFORCE_PASSWORD=...  # password grant only
+```
+
+Contract probes pin the measured behavior before the adapter is
+trusted: `examples/probe_stripe.py`, `examples/probe_hubspot.py`,
+`examples/probe_salesforce.py` (each requires the sandbox
+credentials and writes tagged probe objects). Live contract tests
+live in `tests/test_connectors_live.py` and skip without credentials.
+
+Two honest caveats: HubSpot reads are `eventual` because the search
+API is index-backed, so fresh writes may need the verifier's reverify
+path; Salesforce dedupe keys on `Name`, which is not unique, so orgs
+that need hard guarantees should add an External ID field (the
+adapter documents this; upsert is not wired).
+
 ---
 
 ## Designing verification conditions
