@@ -1,6 +1,6 @@
 # Terms of Service
 
-**Version:** 1.0 | **Effective date:** December 1, 2026
+**Version:** 1.1 | **Effective date:** January 18, 2027
 
 ---
 
