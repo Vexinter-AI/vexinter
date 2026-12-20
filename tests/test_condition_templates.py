@@ -149,3 +149,71 @@ def test_sdk_task_free_form_rejected_for_templates_only():
     with (pytest.raises(ConditionTemplateError),
           vex.task(agent="a", objective="o", condition=FREE_FORM)):
         pass
+
+
+SCHEMA = {"type": "object",
+          "properties": {"email": {"type": "string"},
+                         "amount": {"type": "number"}},
+          "required": ["email"],
+          "additionalProperties": False}
+
+
+def test_input_schema_accepts_declared_params():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND,
+                                     input_schema=SCHEMA)
+    resolved = vex.condition_templates.effective_condition(
+        None, None, "t1", input={"email": "a@b.c", "amount": 10})
+    assert resolved == TEMPLATE_COND
+
+
+def test_input_schema_rejects_missing_required():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND,
+                                     input_schema=SCHEMA)
+    with pytest.raises(ConditionTemplateError, match="schema"):
+        vex.condition_templates.effective_condition(
+            None, None, "t1", input={"amount": 10})
+
+
+def test_input_schema_rejects_extra_keys():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND,
+                                     input_schema=SCHEMA)
+    with pytest.raises(ConditionTemplateError, match="schema"):
+        vex.condition_templates.effective_condition(
+            None, None, "t1",
+            input={"email": "a@b.c", "evil": "x"})
+
+
+def test_input_schema_persists_across_restore():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND,
+                                     input_schema=SCHEMA)
+    from vexinter.core.templates import ConditionTemplateService
+    restored = ConditionTemplateService(vex._rt.store)
+    assert restored.get("t1")["input_schema"] == SCHEMA
+    with pytest.raises(ConditionTemplateError):
+        restored.effective_condition(
+            None, None, "t1", input={"nope": 1})
+
+
+def test_templates_only_env_rejects_free_form(monkeypatch):
+    monkeypatch.setenv("VEXINTER_CONDITIONS_TEMPLATES_ONLY", "1")
+    vex = _vex()
+    with pytest.raises(ConditionTemplateError,
+                       match="TEMPLATES_ONLY"):
+        vex.condition_templates.effective_condition(
+            None, FREE_FORM, None)
+    # template path still works
+    vex.condition_templates.register("t1", TEMPLATE_COND)
+    assert vex.condition_templates.effective_condition(
+        None, None, "t1") == TEMPLATE_COND
+
+
+def test_templates_only_env_allows_when_unset(monkeypatch):
+    monkeypatch.delenv("VEXINTER_CONDITIONS_TEMPLATES_ONLY",
+                       raising=False)
+    vex = _vex()
+    assert vex.condition_templates.effective_condition(
+        None, FREE_FORM, None) == FREE_FORM

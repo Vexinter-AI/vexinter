@@ -83,7 +83,8 @@ class Task:
             agent_ident = None
         try:
             self.condition = rt.condition_templates.effective_condition(
-                agent_ident, self.condition, self._condition_template)
+                agent_ident, self.condition, self._condition_template,
+                input=self.input)
         except ConditionTemplateError as e:
             raise ConditionTemplateError(str(e))
         if self.condition is None:

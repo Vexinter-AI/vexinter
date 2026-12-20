@@ -312,6 +312,7 @@ class ConditionTemplateBody(BaseModel):
     template_id: str
     condition: dict
     description: str = ""
+    input_schema: dict | None = None
 
 
 def _adapter_allowed_prefixes() -> tuple[str, ...]:
@@ -1182,7 +1183,8 @@ def make_app(
             agent_ident = None
         try:
             b.condition = rt.condition_templates.effective_condition(
-                agent_ident, b.condition, b.condition_template)
+                agent_ident, b.condition, b.condition_template,
+                input=b.input)
         except ConditionTemplateError as e:
             raise HTTPException(403, str(e))
         if b.condition is None:
@@ -2618,7 +2620,8 @@ def make_app(
     def condition_template_register(b: ConditionTemplateBody):
         try:
             return rt.condition_templates.register(
-                b.template_id, b.condition, b.description)
+                b.template_id, b.condition, b.description,
+                input_schema=b.input_schema)
         except ConditionTemplateError as e:
             raise HTTPException(422, str(e))
 

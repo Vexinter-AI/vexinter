@@ -942,9 +942,19 @@ curl -X POST http://localhost:8000/v1/admin/condition-templates \
          "query": {"type": "invoice",
                    "where": {"email": {"$ref": "input.email"},
                              "status": "paid"}},
-         "equals": 1}
+         "equals": 1},
+       "input_schema": {"type": "object",
+         "properties": {"email": {"type": "string"}},
+         "required": ["email"],
+         "additionalProperties": false}
      }'
 ```
+
+`input_schema` is an optional JSON Schema for the task's `input`:
+when declared, task creation validates the agent-supplied values
+against it, so the agent can only fill declared parameters (no extra
+keys, no missing required ones, no wrong types). It persists with the
+template like the condition itself.
 
 `GET /v1/admin/condition-templates` lists them,
 `GET /v1/admin/condition-templates/{id}` fetches one, and
@@ -1003,6 +1013,12 @@ what was asserted and which operator template produced it.
   separate trust boundary until that is enforced.
 - Unenrolled/dev callers (`agent` unknown to the identity service) are
   treated as unrestricted, matching the rest of the fail-open dev mode.
+- **Deployment-wide enforcement**: set
+  `VEXINTER_CONDITIONS_TEMPLATES_ONLY=1` to reject free-form
+  `condition` on every task creation, enrolled or not. Tasks must then
+  reference a registered template; with no templates registered the
+  service accepts no tasks (fail-closed, register templates first).
+  Local `vex.task(condition=...)` is covered by the same flag.
 
 ---
 

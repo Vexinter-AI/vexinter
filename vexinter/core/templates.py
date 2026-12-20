@@ -15,6 +15,7 @@ the registry survives restarts and stays inside the audit trail.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from .conditions import ConditionError, validate_condition
@@ -32,6 +33,15 @@ class ConditionTemplateError(Exception):
     permitted for the calling agent."""
 
 
+def _templates_only() -> bool:
+    """Deployment flag: when set, free-form conditions are rejected
+    for every caller and tasks must reference a registered template.
+    Fail-closed like VEXINTER_ALLOW_VOLATILE_KEYS: unset means
+    free-form stays allowed."""
+    return os.environ.get("VEXINTER_CONDITIONS_TEMPLATES_ONLY") in (
+        "1", "true", "True")
+
+
 class ConditionTemplateService:
     """Registry of operator-approved verification conditions."""
 
@@ -42,7 +52,8 @@ class ConditionTemplateService:
 
     # -- persistence -------------------------------------------------
     def _log(self, op: str, template_id: str,
-             condition: dict | None = None, description: str = "") -> None:
+             condition: dict | None = None, description: str = "",
+             input_schema: dict | None = None) -> None:
         if self._store is None:
             return
         payload: dict[str, Any] = {
@@ -51,6 +62,8 @@ class ConditionTemplateService:
             payload["condition"] = condition
         if description:
             payload["description"] = description
+        if input_schema is not None:
+            payload["input_schema"] = input_schema
         try:
             self._store.append(
                 EventDraft(type=EventType.SYSTEM_CHECKPOINT, payload=payload),
@@ -83,27 +96,35 @@ class ConditionTemplateService:
                     "template_id": tid,
                     "condition": p["condition"],
                     "description": p.get("description", ""),
+                    "input_schema": p.get("input_schema"),
                 }
 
     # -- registry ----------------------------------------------------
     def register(self, template_id: str, condition: dict,
-                 description: str = "") -> dict:
+                 description: str = "",
+                 input_schema: dict | None = None) -> dict:
         """Registers (or replaces) a template. The condition must be valid
-        DSL; it is stored verbatim and may use ``$ref`` to read ``input``."""
+        DSL; it is stored verbatim and may use ``$ref`` to read ``input``.
+        ``input_schema`` is an optional JSON Schema the task's ``input``
+        is validated against at creation time, bounding what the agent
+        may supply to declared parameters."""
         if not isinstance(template_id, str) or not template_id.strip():
             raise ConditionTemplateError("template_id must be a non-empty string")
         if not isinstance(condition, dict):
             raise ConditionTemplateError("condition must be an object")
+        if input_schema is not None and not isinstance(input_schema, dict):
+            raise ConditionTemplateError("input_schema must be an object")
         try:
             validate_condition(condition)
         except ConditionError as e:
             raise ConditionTemplateError(f"invalid condition: {e}")
         template_id = template_id.strip()
         entry = {"template_id": template_id, "condition": condition,
-                 "description": description or ""}
+                 "description": description or "",
+                 "input_schema": input_schema}
         self._templates[template_id] = entry
         self._log("set", template_id, condition=condition,
-                  description=description)
+                  description=description, input_schema=input_schema)
         return entry
 
     def get(self, template_id: str) -> dict | None:
@@ -124,24 +145,29 @@ class ConditionTemplateService:
         return [
             {"template_id": t["template_id"],
              "description": t.get("description", ""),
-             "condition": t["condition"]}
+             "condition": t["condition"],
+             "input_schema": t.get("input_schema")}
             for t in self._templates.values()
         ]
 
     # -- task resolution ----------------------------------------------
     def effective_condition(self, agent, condition: dict | None,
-                            template_ref) -> dict | None:
+                            template_ref, input: dict | None = None
+                            ) -> dict | None:
         """Resolves the concrete condition a task will be verified against.
 
         ``agent`` is the caller's AgentIdentity (``None`` for an
-        unenrolled/dev caller, which is treated as unrestricted).
-        ``template_ref`` is a template id (``str``) or ``None``.
+        unenrolled/dev caller). ``template_ref`` is a template id
+        (``str``) or ``None``. ``input`` is the task input, validated
+        against the template's ``input_schema`` when one is declared.
 
         Returns the resolved condition dict, or ``None`` when neither a
         free-form condition nor a template was supplied. Raises
         ConditionTemplateError when both are supplied, when the reference
-        is unknown, or when the agent's condition policy forbids the
-        chosen path.
+        is unknown, when the agent's condition policy forbids the
+        chosen path, when the input violates the template's schema, or
+        when VEXINTER_CONDITIONS_TEMPLATES_ONLY rejects free-form
+        conditions deployment-wide.
         """
         if condition is not None and template_ref is not None:
             raise ConditionTemplateError(
@@ -163,10 +189,24 @@ class ConditionTemplateService:
                     raise ConditionTemplateError(
                         f"agent '{agent.agent_id}' may not use condition "
                         f"template '{tid}'")
+            schema = entry.get("input_schema")
+            if schema is not None:
+                import jsonschema
+                try:
+                    jsonschema.validate(
+                        instance=input if input is not None else {},
+                        schema=schema)
+                except jsonschema.ValidationError as e:
+                    raise ConditionTemplateError(
+                        f"input does not match template '{tid}' "
+                        f"schema: {e.message}")
             return entry["condition"]
 
-        # Free-form path: only allowed when the agent is not constrained
-        # to operator-approved templates.
+        # Free-form path: deployment flag first, then per-agent policy.
+        if condition is not None and _templates_only():
+            raise ConditionTemplateError(
+                "VEXINTER_CONDITIONS_TEMPLATES_ONLY is set: tasks must "
+                "reference a registered condition_template")
         if agent is not None and (
                 getattr(agent, "condition_templates_only", False)
                 or getattr(agent, "allowed_condition_templates", None)
