@@ -217,3 +217,37 @@ def test_templates_only_env_allows_when_unset(monkeypatch):
     vex = _vex()
     assert vex.condition_templates.effective_condition(
         None, FREE_FORM, None) == FREE_FORM
+
+
+def test_lint_warns_on_existence_only_template():
+    from vexinter.core.conditions import lint_condition
+    weak = {"op": "all", "args": [
+        {"op": "exists", "system": "crm",
+         "query": {"type": "customer"}},
+        {"op": "exists", "system": "billing",
+         "query": {"type": "invoice"}}]}
+    warnings = lint_condition(weak)
+    assert len(warnings) == 1 and "existence-only" in warnings[0]
+
+
+def test_lint_clean_on_content_assertions():
+    from vexinter.core.conditions import lint_condition
+    assert lint_condition(TEMPLATE_COND) == []
+    # a `not` absence check counts as a content assertion
+    absence = {"op": "not", "arg": {"op": "exists", "system": "crm",
+                                    "query": {"type": "customer"}}}
+    assert lint_condition(absence) == []
+
+
+def test_registered_template_carries_warnings():
+    vex = _vex()
+    weak = {"op": "exists", "system": "crm",
+            "query": {"type": "customer"}}
+    entry = vex.condition_templates.register("weak", weak)
+    assert entry["warnings"] and "existence-only" in entry["warnings"][0]
+    assert vex.condition_templates.get("weak")["warnings"]
+    listed = {t["template_id"]: t for t in
+              vex.condition_templates.list()}
+    assert listed["weak"]["warnings"]
+    strong = vex.condition_templates.register("strong", TEMPLATE_COND)
+    assert strong["warnings"] == []

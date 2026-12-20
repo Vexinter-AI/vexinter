@@ -80,6 +80,43 @@ def validate_condition(node) -> None:
         raise ConditionError(f"disallowed operation: {op!r}")
 
 
+_LEAF_OPS = {"exists", "count", "field_equals", "var_equals",
+             "snapshot_changed", "step_ok"}
+
+
+def _walk_ops(node):
+    yield node.get("op")
+    for sub in node.get("args") or []:
+        if isinstance(sub, dict):
+            yield from _walk_ops(sub)
+    arg = node.get("arg")
+    if isinstance(arg, dict):
+        yield from _walk_ops(arg)
+
+
+def lint_condition(condition: dict) -> list[str]:
+    """Structural strength warnings for a condition DSL tree.
+
+    Warn-only by design: registration and CI report these, nothing is
+    rejected. The one check that matters most is existence-only
+    coverage: a tree whose leaves are all `exists` proves presence,
+    not content, and is the shape a weak or rushed condition takes.
+    A `not` node counts as a content assertion (absence is a claim)."""
+    warnings: list[str] = []
+    try:
+        ops = list(_walk_ops(condition))
+    except Exception:  # noqa: BLE001 - lint never breaks validation
+        return warnings
+    leaves = [o for o in ops if o in _LEAF_OPS]
+    has_content = (any(o != "exists" for o in leaves) or "not" in ops)
+    if leaves and not has_content:
+        warnings.append(
+            "existence-only condition: every leaf is `exists`, which "
+            "proves a record is present but not its content; consider "
+            "field_equals, count, var_equals or a `not` absence check")
+    return warnings
+
+
 def lookup_path(scope: dict, path: str):
     cur = scope
     for part in path.split("."):

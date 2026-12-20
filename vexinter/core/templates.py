@@ -18,7 +18,13 @@ import logging
 import os
 from typing import Any
 
-from .conditions import ConditionError, validate_condition
+import jsonschema  # type: ignore[import-untyped]
+
+from .conditions import (
+    ConditionError,
+    lint_condition,
+    validate_condition,
+)
 from .events import EventDraft, EventType
 from .store import EventQuery
 
@@ -121,14 +127,25 @@ class ConditionTemplateService:
         template_id = template_id.strip()
         entry = {"template_id": template_id, "condition": condition,
                  "description": description or "",
-                 "input_schema": input_schema}
+                 "input_schema": input_schema,
+                 "warnings": lint_condition(condition)}
         self._templates[template_id] = entry
         self._log("set", template_id, condition=condition,
                   description=description, input_schema=input_schema)
         return entry
 
+    @staticmethod
+    def _with_warnings(entry: dict) -> dict:
+        """Restored entries predate the warnings field; lint is cheap
+        and derived, so recompute it on read."""
+        if "warnings" not in entry:
+            entry = {**entry,
+                     "warnings": lint_condition(entry["condition"])}
+        return entry
+
     def get(self, template_id: str) -> dict | None:
-        return self._templates.get(template_id)
+        entry = self._templates.get(template_id)
+        return self._with_warnings(entry) if entry else None
 
     def condition(self, template_id: str) -> dict | None:
         entry = self._templates.get(template_id)
@@ -146,7 +163,9 @@ class ConditionTemplateService:
             {"template_id": t["template_id"],
              "description": t.get("description", ""),
              "condition": t["condition"],
-             "input_schema": t.get("input_schema")}
+             "input_schema": t.get("input_schema"),
+             "warnings": t.get("warnings",
+                              lint_condition(t["condition"]))}
             for t in self._templates.values()
         ]
 
@@ -191,7 +210,6 @@ class ConditionTemplateService:
                         f"template '{tid}'")
             schema = entry.get("input_schema")
             if schema is not None:
-                import jsonschema
                 try:
                     jsonschema.validate(
                         instance=input if input is not None else {},

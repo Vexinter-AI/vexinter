@@ -962,6 +962,14 @@ template like the condition itself.
 `vex.condition_templates.register(id, condition, description=...)` does
 the same against the embedded runtime.
 
+Registration is warn-only on strength: the entry carries a
+`warnings` list from `lint_condition` (in `vexinter.core.conditions`,
+also usable from CI). Today it flags **existence-only** conditions —
+trees whose leaves are all `exists`, which prove a record is present
+but not its content; a `not` node counts as a content assertion.
+Review warnings before trusting a template: syntax validation says
+the DSL is well-formed, the lint says whether it asserts anything.
+
 ### Constrain an agent at enrollment
 
 Two enrollment flags control how an agent may satisfy a task:
