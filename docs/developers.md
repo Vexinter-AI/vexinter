@@ -970,6 +970,22 @@ but not its content; a `not` node counts as a content assertion.
 Review warnings before trusting a template: syntax validation says
 the DSL is well-formed, the lint says whether it asserts anything.
 
+For deeper review, `mutation_lint(condition, corpus, operation_class)`
+(in `vexinter.core.conditions`) scores each clause against a corpus of
+recorded runs — the same `recorded_router`/`snapshot_key` format used
+for offline verification. Each corpus entry replays one run's
+observations and may carry a `fault_class`; runs labeled known-bad
+should produce `not_met`, and a `met` verdict on one is a silent pass.
+The report marks every clause `load-bearing` (removing it flips a
+known-bad run to `met`), `redundant` (removal never changes any
+outcome on this corpus), or `partial`, and lists coverage holes: fault
+classes with enough silent passes to warn. Two bars keep it honest:
+below `show_min` runs the status is `insufficient_evidence` (corpus
+size always reported), and the warn threshold scales with operation
+class — one silent pass warns on `effectful_irreversible`, five are
+required on `read`. Wire it into CI over your benchmark corpus to catch
+a template that passes its own tests but misses a fault class.
+
 ### Constrain an agent at enrollment
 
 Two enrollment flags control how an agent may satisfy a task:

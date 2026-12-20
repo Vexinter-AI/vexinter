@@ -634,3 +634,145 @@ class _RecordedRouter:
 def recorded_router(observations: dict[str, Any]) -> _RecordedRouter:
     """`observations` maps `snapshot_key(system, query)` -> observed data."""
     return _RecordedRouter(observations)
+
+
+# === Condition mutation lint (CI report) ===
+#
+# `mutation_lint` turns `mutation_report` into a per-clause report over a
+# corpus of recorded runs. Corpus entries are dicts:
+#   {"observations": {snapshot_key(system, query): data},
+#    "input": {...}, "steps": {...}, "fault_class": "name" | None}
+# A run with `fault_class` set is known-bad: the condition should return
+# not_met; a met verdict is a silent pass (coverage hole). Runs without
+# `fault_class` are controls where met is expected.
+#
+# Two bars, per the roadmap: SHOW_MIN_RUNS gates whether numbers are
+# shown at all (below it the report is `insufficient_evidence` with the
+# corpus size, never hidden); WARN_BARS per operation class gates the
+# coverage-hole warning (a silent pass on effectful_irreversible needs
+# less evidence than on read).
+
+SHOW_MIN_RUNS = 10
+
+WARN_BARS = {
+    "effectful_irreversible": 1,
+    "reversible_write": 2,
+    "idempotent_write": 3,
+    "read": 5,
+}
+
+_LEAF_OPS = ("exists", "count", "field_equals", "var_equals",
+             "snapshot_changed", "step_ok")
+
+
+def _clause_variants(node: dict, path: str = "root"):
+    """Yields (label, clause, mutated_condition) for each removable clause.
+
+    Mirrors `condition_mutations` but keeps clause identity for reporting.
+    """
+    op = node.get("op")
+    if op in ("all", "any") and isinstance(node.get("args"), list):
+        args = node["args"]
+        if len(args) > 1:
+            for i, sub in enumerate(args):
+                yield (f"{path}.{op}[{i}]", sub,
+                       {**node, "args": args[:i] + args[i + 1:]})
+        for i, sub in enumerate(args):
+            if isinstance(sub, dict) and sub.get("op") not in _LEAF_OPS:
+                for label, clause, mut in _clause_variants(
+                        sub, f"{path}.{op}[{i}]"):
+                    yield label, clause, {**node, "args": [
+                        mut if j == i else a for j, a in enumerate(args)]}
+    elif op in ("not", "within_window") and isinstance(node.get("arg"), dict):
+        for label, clause, mut in _clause_variants(
+                node["arg"], f"{path}.{op}"):
+            yield label, clause, {**node, "arg": mut}
+
+
+def _lint_eval(condition: dict, run: dict) -> str:
+    ctx = EvalContext(run.get("input") or {}, {})
+    if run.get("steps"):
+        ctx.bindings["steps"] = run["steps"]
+    return eval_condition(
+        condition, ctx,
+        recorded_router(run.get("observations") or {})).outcome
+
+
+def mutation_lint(condition: dict, corpus: list[dict],
+                  operation_class: Any = "read",
+                  show_min: int = SHOW_MIN_RUNS) -> dict:
+    """Per-clause mutation report over a corpus of recorded runs.
+
+    Returns a JSON-serializable dict for CI. `status` is
+    `insufficient_evidence` below `show_min` runs, `coverage_holes` when
+    a fault class produces enough silent passes to warn, else `ok`.
+    Clause verdicts: `load-bearing` (removing it flips at least one
+    known-bad run to met), `redundant` (removal never changes any
+    outcome on this corpus), `partial` (flips but never hides a failure).
+    """
+    validate_condition(condition)
+    oc = str(getattr(operation_class, "value", operation_class)).lower()
+    warn_bar = WARN_BARS.get(oc, WARN_BARS["idempotent_write"])
+
+    fault_counts: dict[str, int] = {}
+    for run in corpus:
+        fc = run.get("fault_class")
+        if fc:
+            fault_counts[fc] = fault_counts.get(fc, 0) + 1
+
+    report = {
+        "operation_class": oc,
+        "status": "insufficient_evidence",
+        "corpus": {
+            "runs": len(corpus),
+            "known_bad": sum(fault_counts.values()),
+            "show_min": show_min,
+            "fault_classes": fault_counts,
+        },
+        "clauses": [],
+        "coverage_holes": [],
+        "warnings": [],
+    }
+    if len(corpus) < show_min:
+        return report
+
+    baselines = [_lint_eval(condition, run) for run in corpus]
+    bad_idx = [i for i, run in enumerate(corpus) if run.get("fault_class")]
+
+    for label, clause, mut in _clause_variants(condition):
+        outcomes = [_lint_eval(mut, run) for run in corpus]
+        catches = sum(
+            1 for i in bad_idx
+            if baselines[i] == "not_met" and outcomes[i] == "met")
+        flips = sum(1 for i in range(len(corpus))
+                    if outcomes[i] != baselines[i])
+        if catches:
+            verdict = "load-bearing"
+        elif flips == 0:
+            verdict = "redundant"
+        else:
+            verdict = "partial"
+        report["clauses"].append({
+            "label": label,
+            "clause": clause.get("op"),
+            "clause_summary": canonical_json(clause)[:200],
+            "catches": catches,
+            "flips": flips,
+            "verdict": verdict,
+        })
+
+    for fc, total in sorted(fault_counts.items()):
+        idxs = [i for i, run in enumerate(corpus)
+                if run.get("fault_class") == fc]
+        silent = sum(1 for i in idxs if baselines[i] == "met")
+        if silent >= warn_bar:
+            hole = {"fault_class": fc, "runs": total,
+                    "silent_passes": silent, "warn_bar": warn_bar}
+            report["coverage_holes"].append(hole)
+            report["warnings"].append(
+                f"coverage hole: fault class '{fc}' produced {silent} "
+                f"silent pass(es) over {total} known-bad run(s) "
+                f"(warn bar {warn_bar} for {oc})")
+
+    report["status"] = "coverage_holes" if report["coverage_holes"] else "ok"
+    return report

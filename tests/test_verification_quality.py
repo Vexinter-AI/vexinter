@@ -13,6 +13,7 @@ from vexinter.core.conditions import (
     EvalContext,
     condition_mutations,
     eval_condition,
+    mutation_lint,
     mutation_report,
     recorded_router,
     snapshot_key,
@@ -283,3 +284,88 @@ def test_step_ok_inside_all_fails_the_whole_condition():
     ctx.bindings["steps"] = {"s1": {"ok": False}}
     r = eval_condition(cond, ctx, recorded_router(obs))
     assert r.outcome == "not_met"
+
+
+# === 6. Mutation lint report ==========================================
+
+
+def _lint_corpus():
+    """Two fault classes the condition catches + one control."""
+    crm_q = {"type": "customer", "where": {"email": "a@x.com"}}
+    bill_q = {"type": "invoice", "where": {"customer_id": "c1"}}
+
+    def obs(crm, bill):
+        return {
+            snapshot_key("crm", crm_q): crm,
+            snapshot_key("billing", bill_q): bill,
+        }
+
+    cond = {"op": "all", "args": [
+        {"op": "exists", "system": "crm", "query": crm_q},
+        {"op": "exists", "system": "billing", "query": bill_q},
+    ]}
+    corpus = [
+        {"observations": obs({"id": "c1"}, {"id": "i1"})},
+        {"observations": obs(None, {"id": "i1"}),
+         "fault_class": "missing_customer"},
+        {"observations": obs({"id": "c1"}, None),
+         "fault_class": "missing_invoice"},
+    ]
+    return cond, corpus
+
+
+def test_mutation_lint_marks_load_bearing_clauses():
+    cond, corpus = _lint_corpus()
+    report = mutation_lint(cond, corpus, show_min=3)
+    assert report["status"] == "ok"
+    assert report["corpus"]["known_bad"] == 2
+    assert {c["verdict"] for c in report["clauses"]} == {"load-bearing"}
+    assert all(c["catches"] == 1 for c in report["clauses"])
+    assert report["warnings"] == []
+
+
+def test_mutation_lint_flags_redundant_clause():
+    crm_q = {"type": "customer", "where": {"email": "a@x.com"}}
+    leaf = {"op": "exists", "system": "crm", "query": crm_q}
+    cond = {"op": "all", "args": [dict(leaf), dict(leaf)]}
+    corpus = [
+        {"observations": {snapshot_key("crm", crm_q): {"id": "c1"}}},
+        {"observations": {snapshot_key("crm", crm_q): None},
+         "fault_class": "missing_customer"},
+    ]
+    report = mutation_lint(cond, corpus, show_min=2)
+    # removing either duplicate leaves the other: never flips
+    assert {c["verdict"] for c in report["clauses"]} == {"redundant"}
+    assert all(c["catches"] == 0 for c in report["clauses"])
+
+
+def test_mutation_lint_insufficient_evidence_below_show_min():
+    cond, corpus = _lint_corpus()
+    report = mutation_lint(cond, corpus[:2])  # default show_min=10
+    assert report["status"] == "insufficient_evidence"
+    assert report["corpus"]["runs"] == 2
+    assert report["clauses"] == []
+
+
+def test_mutation_lint_coverage_hole_warn_bar_scales_with_class():
+    """A fault class the condition cannot see produces silent passes;
+    effectful_irreversible warns on 1, read needs 5."""
+    cond = {"op": "exists", "system": "crm",
+            "query": {"type": "customer", "where": {"email": "a@x.com"}}}
+    key = snapshot_key("crm", {"type": "customer",
+                               "where": {"email": "a@x.com"}})
+    corpus = [{"observations": {key: {"id": "c1"}},
+               "fault_class": "wrong_amount"} for _ in range(3)]
+
+    strict = mutation_lint(cond, corpus, operation_class="effectful_irreversible",
+                           show_min=3)
+    assert strict["status"] == "coverage_holes"
+    assert strict["coverage_holes"][0]["silent_passes"] == 3
+    assert strict["coverage_holes"][0]["warn_bar"] == 1
+
+    lax = mutation_lint(cond, corpus, operation_class="read", show_min=3)
+    assert lax["status"] == "ok"
+    assert lax["coverage_holes"] == []
+
+    import json
+    json.dumps(strict)  # report must be CI-serializable
