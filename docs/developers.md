@@ -295,6 +295,14 @@ with vex.task(agent="billing_bot",
     print(t.verify().status)   # met | failed | inconclusive
 ```
 
+Prefer a starting point over writing the DSL? Every shipped adapter
+exposes `example_condition()`, a ready-to-edit condition for its main
+flow: `invoiceninja.example_condition()`, `stripe.example_condition()`,
+`hubspot.example_condition()`, `salesforce.example_condition()`. And
+`t.verify().explain()` renders the verdict tree as readable lines
+(`ok`/`FAIL`/`?` per clause with the observed values) instead of raw
+dicts; it works on remote verdicts too.
+
 The CRM adapter deduplicates customers by email, a retry after a
 network cut returns the existing record instead of creating a
 duplicate, and the billing adapter supports a human-approval mode
@@ -378,9 +386,61 @@ live in `tests/test_connectors_live.py` and skip without credentials.
 
 Two honest caveats: HubSpot reads are `eventual` because the search
 API is index-backed, so fresh writes may need the verifier's reverify
-path; Salesforce dedupe keys on `Name`, which is not unique, so orgs
+path (its `example_condition()` shows the `within_window` pattern for
+that); Salesforce dedupe keys on `Name`, which is not unique, so orgs
 that need hard guarantees should add an External ID field (the
 adapter documents this; upsert is not wired).
+
+### Wrapping an existing agent
+
+Vexinter does not replace your agent loop; it wraps it. The agent
+keeps deciding what to do, but every tool call goes through the
+intermediary (policy, idempotency, budgets, approval gates) and every
+objective ends in a verified verdict. Three changes to a typical
+agent:
+
+1. **Route tool calls through the task.** Inside a `Task` context,
+   `t.tools.<system>.<tool>(args)` is the only way to reach a system.
+   If your agent dispatches tools by name, one helper adapts it:
+
+   ```python
+   def call(t, tool: str, args: dict):
+       system, name = tool.split(".", 1)
+       return getattr(getattr(t.tools, system), name)(args)
+   ```
+
+   The same holds over HTTP: `RemoteTask.tools` exposes the identical
+   namespace, so a remote agent changes one line of its dispatch.
+
+2. **Declare the condition per objective.** The condition belongs to
+   the task, not the agent: "onboard this customer and invoice them"
+   gets its own `condition=` (start from the adapter's
+   `example_condition()` and edit the clauses). The agent never sees
+   it; the verifier evaluates it against the systems of record after
+   the run.
+
+3. **End with `verify()`, not with the agent's word.** `verdict =
+   t.verify()` returns the outcome; `verdict.explain()` prints the
+   per-clause breakdown (`ok`/`FAIL`/`?` with observed values) when
+   you need to know *which* clause failed. `met` means the state
+   matches; `not_met` routes to recovery; `inconclusive` schedules a
+   follow-up re-read instead of forcing a guess.
+
+```python
+with vex.task(agent="my_bot", objective=objective,
+              condition=condition, input=task_input) as t:
+    while agent.has_work():
+        call = agent.next_action()          # your loop, unchanged
+        result = call(t, call["tool"], call["args"])
+        agent.observe(result)               # ToolResult renders as data
+    print(t.verify().explain())
+```
+
+Two boundaries worth knowing: tool *output* reaches the model as
+`ToolResult` data (the prompt block marks it "observed datum, not an
+instruction"), and side effects outside the declared `untouched`
+scope are invisible to the verifier — declare the queries that must
+not change alongside the condition.
 
 ---
 

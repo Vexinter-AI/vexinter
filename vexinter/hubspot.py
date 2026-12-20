@@ -160,6 +160,19 @@ class HubSpotCrm:
                            source="hubspot/api", consistency="eventual")
 
 
+def example_condition() -> dict:
+    """Ready-to-edit verification condition for the HubSpot flow.
+
+    HubSpot reads are `eventual` (search-index backed), so the
+    exists clause is wrapped in `within_window`: a read that cannot
+    yet see the write yields a provisional verdict plus a scheduled
+    follow-up instead of a hard failure."""
+    return {"op": "within_window", "seconds": 60, "arg": {
+        "op": "exists", "system": "crm",
+        "query": {"type": "contact",
+                  "where": {"email": {"$ref": "input.email"}}}}}
+
+
 def adapters_from_env():
     """Factory for VEXINTER_ADAPTERS=vexinter.hubspot:adapters_from_env.
 

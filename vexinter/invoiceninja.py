@@ -310,6 +310,25 @@ class InvoiceNinjaBilling:
         return _observar(rows, complete, query, _invoice, "invoiceninja/api")
 
 
+def example_condition() -> dict:
+    """Ready-to-edit verification condition for the Invoice Ninja
+    flow: customer exists by `input.email`, an invoice exists for
+    that customer and its status is 'issued'. Pass it as
+    `condition=` to Task, or edit the clauses to match your task."""
+    return {"op": "all", "args": [
+        {"op": "exists", "system": "crm",
+         "query": {"type": "customer",
+                   "where": {"email": {"$ref": "input.email"}}},
+         "as": "customer"},
+        {"op": "exists", "system": "billing",
+         "query": {"type": "invoice",
+                   "where": {"customer_id": {"$ref": "customer.id"}}},
+         "as": "invoice"},
+        {"op": "field_equals", "from": "invoice", "path": "status",
+         "equals": "issued"},
+    ]}
+
+
 def adapters_from_env():
     """Factory for VEXINTER_ADAPTERS=vexinter.invoiceninja:adapters_from_env
 

@@ -239,3 +239,16 @@ def adapters_from_env():
         api_version=os.environ.get("SALESFORCE_API_VERSION", "v62.0"),
         grant=os.environ.get("SALESFORCE_GRANT"))
     return [SalesforceCrm(c)]
+
+
+def example_condition() -> dict:
+    """Ready-to-edit verification condition for the Salesforce flow:
+    an Account exists matching `input.name` and is not deleted."""
+    return {"op": "all", "args": [
+        {"op": "exists", "system": "crm",
+         "query": {"type": "account",
+                   "where": {"name": {"$ref": "input.name"}}},
+         "as": "account"},
+        {"op": "field_equals", "from": "account", "path": "status",
+         "equals": "active"},
+    ]}

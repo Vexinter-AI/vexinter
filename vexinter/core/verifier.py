@@ -30,6 +30,23 @@ class VerdictResult(BaseModel):
     tree: NodeResult | None = None
     event_id: str | None = None
 
+    def explain(self) -> str:
+        """Human-readable verdict: status header plus one line per
+        condition node with its outcome, detail and read source.
+        Local debugging aid; works on remote verdicts too since the
+        API returns the serialized tree."""
+        head = f"verdict: {self.status}"
+        if self.provisional:
+            head += " (provisional)"
+        if self.followup_required:
+            head += " (follow-up required)"
+        if self.detail:
+            head += f" - {self.detail}"
+        lines = [head]
+        if self.tree is not None:
+            lines.extend(self.tree.explain(depth=1))
+        return "\n".join(lines)
+
 
 class Verifier:
     """Layer B: contrasts the agent's claims with real systems.

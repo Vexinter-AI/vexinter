@@ -236,6 +236,24 @@ class StripeBilling:
                            source="stripe/api", consistency="unknown")
 
 
+def example_condition() -> dict:
+    """Ready-to-edit verification condition for the Stripe flow:
+    customer exists by `input.email`, a PaymentIntent exists for
+    that customer and its status is 'succeeded'."""
+    return {"op": "all", "args": [
+        {"op": "exists", "system": "crm",
+         "query": {"type": "customer",
+                   "where": {"email": {"$ref": "input.email"}}},
+         "as": "customer"},
+        {"op": "exists", "system": "billing",
+         "query": {"type": "payment_intent",
+                   "where": {"customer": {"$ref": "customer.id"}}},
+         "as": "payment"},
+        {"op": "field_equals", "from": "payment", "path": "status",
+         "equals": "succeeded"},
+    ]}
+
+
 def adapters_from_env():
     """Factory for VEXINTER_ADAPTERS=vexinter.stripe:adapters_from_env.
 

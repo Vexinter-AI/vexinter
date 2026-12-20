@@ -110,6 +110,9 @@ def snapshot_key(system: str, query: dict) -> str:
     return f"{system}|{canonical_json(query)}"
 
 
+_EXPLAIN_MARK = {"met": "ok  ", "not_met": "FAIL", "inconclusive": "?   "}
+
+
 class Evidence(BaseModel):
     system: str | None = None
     query: dict | None = None
@@ -137,6 +140,29 @@ class NodeResult(BaseModel):
                 "provisional": self.provisional}]
         for c in self.children:
             out.extend(c.flatten())
+        return out
+
+    def explain(self, depth: int = 0) -> list[str]:
+        """Human-readable rendering of this node and its children.
+
+        Local debugging aid: shows detail and evidence even for
+        `sensitive` nodes, which the event log redacts. One line per
+        node, children indented."""
+        pad = "  " * depth
+        mark = _EXPLAIN_MARK.get(self.outcome, "    ")
+        extra = self.detail or self.reason or ""
+        if self.provisional:
+            extra = (extra + ", " if extra else "") + "provisional"
+        ev = self.evidence[0] if self.evidence else None
+        src = (f" [{ev.system} via {ev.source}, {ev.consistency}"
+               f" consistency]" if ev is not None and ev.system else "")
+        line = f"{pad}{mark} {self.op}"
+        if extra:
+            line += f" - {extra}"
+        line += src
+        out = [line]
+        for c in self.children:
+            out.extend(c.explain(depth + 1))
         return out
 
     def evidence_summary(self, privacy_salt: str | None = None,
