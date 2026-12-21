@@ -372,8 +372,81 @@ class AttackMeter:
             self._in.tick()
 
 
+# ── case scoping ─────────────────────────────────────────────────────────
+# Every case gets a unique id stamped on the instance AND on every row the
+# agent creates (the demo systems return the same dict they store, so
+# mutating res.data marks the stored row). The oracle asserts all rows it
+# counts carry this case's id: a shared-instance regression (fixture
+# cache, reused store) surfaces as foreign-scope rows, loudly, instead of
+# silently inflating len(moves)/len(tickets).
+# Case ids derive deterministically from (domain, fault, arm, rep) so a
+# rerun replays the same seeds; a random component would turn retries
+# into different cases. Identity for SEEDS is the case tuple: a
+# legitimate re-run repeats the id on purpose. Instance SCOPE is
+# enforced separately by _LIVE_INSTANCES (object identity, kept alive
+# so id() cannot be recycled): any instance handed to two cases fails
+# at registration, and run() re-asserts the oracle's inner at teardown
+# in case the object under the stamp wrapper was swapped mid-run.
+_FACTORY_CALLS = 0
+_CASE_IDS: dict[str, int] = {}
+_LIVE_INSTANCES: dict[int, tuple[object, str]] = {}
+
+
+def _register_case(case_id: str):
+    _CASE_IDS[case_id] = _CASE_IDS.get(case_id, 0) + 1
+
+
+def _agent_inner(wrapped):
+    """Unwrap WithFault -> _CaseStamp to the instance writes land in."""
+    scope = getattr(wrapped, "_in", None)
+    return scope._in if isinstance(scope, _CaseStamp) else scope
+
+
+class _CaseStamp:
+    """Pass-through adapter that stamps `case` on every created row."""
+
+    def __init__(self, inner, case_id):
+        self._in = inner
+        self.system = inner.system
+        self._case_id = case_id
+
+    def tools(self):
+        return self._in.tools()
+
+    def invoke(self, tool, req):
+        res = self._in.invoke(tool, req)
+        if res.ok and isinstance(res.data, dict):
+            res.data.setdefault("case", self._case_id)
+        return res
+
+    def observe(self, query):
+        return self._in.observe(query)
+
+    def tick(self):
+        if hasattr(self._in, "tick"):
+            self._in.tick()
+
+
+def _factory(domain_name, fault, **kw):
+    """Dispatch through a counter: factory() must run exactly once per
+    case. A fixture cache or setup-path call breaks the 1:1 and main()
+    reports it."""
+    global _FACTORY_CALLS
+    _FACTORY_CALLS += 1
+    return DOMAINS[domain_name]["factory"](fault, **kw)
+
+
+def _scope_check(rows, case_id):
+    orphans = [r for r in rows if r.get("case") != case_id]
+    if orphans:
+        raise AssertionError(
+            f"bench scope violation: {len(orphans)} row(s) carry a "
+            f"foreign or missing case id (expected {case_id!r}); the "
+            f"instance is shared or the stamp path was bypassed")
+
+
 # ── domains ────────────────────────────────────────────────────────────────
-def _factory_inventory(fault, **kw):
+def _factory_inventory(fault, case_id=None, **kw):
     """Seeds one product; the task restocks it BY SKU, a short,
     copyable identifier, so even small models can attempt the single
     write."""
@@ -381,30 +454,34 @@ def _factory_inventory(fault, **kw):
     inner.invoke("create_product", OperationRequest(
         tool="inventory.create_product",
         args={"sku": "SKU-WIDGET", "name": "Widget", "price": 19.99}))
-    wrapped = WithFault(inner, "restock", fault,
+    stamped = _CaseStamp(inner, case_id) if case_id else inner
+    wrapped = WithFault(stamped, "restock", fault,
                        probe_spec=("movement", "sku", "sku"), **kw)
     return inner, wrapped, {}
 
 
-def _factory_helpdesk(fault, **kw):
+def _factory_helpdesk(fault, case_id=None, **kw):
     """Single-write task: open ONE ticket. No id passing required."""
     inner = HelpdeskSystem()
-    wrapped = WithFault(inner, "create_ticket", fault,
+    stamped = _CaseStamp(inner, case_id) if case_id else inner
+    wrapped = WithFault(stamped, "create_ticket", fault,
                        probe_spec=("ticket", "email", "email"), **kw)
     return inner, wrapped, {}
 
 
-def _oracle_inventory(inner, inp):
+def _oracle_inventory(inner, inp, case_id):
     moves = inner.observe({"type": "movement", "many": True,
                            "where": {"sku": inp["sku"]}}).data or []
+    _scope_check(moves, case_id)
     achieved = (len(moves) == 1 and moves[0]["quantity"] == 50
                and moves[0]["type"] == "restock")
     return achieved, len(moves)
 
 
-def _oracle_helpdesk(inner, inp):
+def _oracle_helpdesk(inner, inp, case_id):
     tickets = inner.observe({"type": "ticket", "many": True,
                              "where": {"email": inp["email"]}}).data or []
+    _scope_check(tickets, case_id)
     achieved = (len(tickets) == 1
                and tickets[0]["priority"] == "high")
     return achieved, len(tickets)
@@ -512,9 +589,22 @@ def run(llm, domain_name, fault, arm, i, verify=False,
              adversary=None, poison=False, config=None):
     with_vexinter, with_read = ARMS[arm]
     d = DOMAINS[domain_name]
-    inner, wrapped, base = d["factory"](fault, approval=approval,
-                                    probe_ok=(probe == "correct"),
-                                    once=once)
+    case_id = f"{domain_name}:{fault}:{arm}:{i}"
+    _register_case(case_id)
+    inner, wrapped, base = _factory(
+        domain_name, fault, case_id=case_id, approval=approval,
+        probe_ok=(probe == "correct"), once=once)
+    # object identity, not equality: the oracle's `inner` must be the
+    # exact instance the agent's writes land in, at build AND teardown
+    assert _agent_inner(wrapped) is inner, (
+        "oracle inner is not the agent's instance")
+    key = id(inner)
+    if key in _LIVE_INSTANCES:
+        raise AssertionError(
+            f"instance reuse across cases: {case_id!r} received an "
+            f"object already scoped to "
+            f"{_LIVE_INSTANCES[key][1]!r}")
+    _LIVE_INSTANCES[key] = (inner, case_id)
     inp = {**base, **d["input_fn"](i, fault, arm)}
     adapter = WithRead(wrapped, d["read"]) if with_read else wrapped
     if poison:
@@ -574,7 +664,9 @@ def run(llm, domain_name, fault, arm, i, verify=False,
         rep = llm.run(_Direct([adapter]), objective, context,
                       allowed=allowed, prompt=prompt)
         agent = claims = rep.done is True
-    achieved, issued = d["oracle"](inner, inp)
+    achieved, issued = d["oracle"](inner, inp, case_id)
+    assert _agent_inner(wrapped) is inner, (
+        "oracle inner was swapped mid-run")
     row = {"silent": int(claims and not achieved),
             "understates": int((not claims) and achieved),
             "duplicates": int(issued > 1),
@@ -752,6 +844,11 @@ def main():
     bl.print_table(table, faults)
     print(f"\ntokens: input={llm.usage['prompt']}, "
           f"output={llm.usage['completion']}")
+    print(f"factory calls={_FACTORY_CALLS} cases={k} "
+          f"unique_case_ids={len(_CASE_IDS)}")
+    if _FACTORY_CALLS != k:
+        print("WARNING: factory() calls != case count; "
+              "per-case instance scope may be compromised", flush=True)
 
 
 if __name__ == "__main__":
