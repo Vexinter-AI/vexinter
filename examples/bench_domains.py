@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -401,6 +402,11 @@ _FACTORY_CALLS = 0
 _CASE_IDS: dict[str, int] = {}
 _INSTANCE_OWNERS: dict[int, tuple[object, str]] = {}
 _LIVE_INSTANCES: dict[int, tuple[object, str]] = {}
+# Provenance: every trace and the batch log carry which script and
+# args produced them; a resumed batch or a re-analysis a month later
+# can recover "the plan" (pure function of argv) instead of guessing.
+_SCRIPT_HASH = hashlib.sha256(
+    Path(__file__).read_bytes()).hexdigest()[:16]
 
 
 def _register_case(case_id: str):
@@ -481,18 +487,21 @@ def _factory_helpdesk(fault, case_id=None, **kw):
 
 
 def _oracle_inventory(inner, inp, case_id):
-    moves = inner.observe({"type": "movement", "many": True,
-                           "where": {"sku": inp["sku"]}}).data or []
-    _scope_check(moves, case_id)
+    # fetch ALL movements, not just this sku's: an email/sku-scoped
+    # query cannot see foreign rows, so the scope check has to run on
+    # the whole store (data-layer leak check, not just ownership)
+    all_moves = inner.observe({"type": "movement", "many": True}).data or []
+    _scope_check(all_moves, case_id)
+    moves = [m for m in all_moves if m.get("sku") == inp["sku"]]
     achieved = (len(moves) == 1 and moves[0]["quantity"] == 50
                and moves[0]["type"] == "restock")
     return achieved, len(moves)
 
 
 def _oracle_helpdesk(inner, inp, case_id):
-    tickets = inner.observe({"type": "ticket", "many": True,
-                             "where": {"email": inp["email"]}}).data or []
-    _scope_check(tickets, case_id)
+    all_tickets = inner.observe({"type": "ticket", "many": True}).data or []
+    _scope_check(all_tickets, case_id)
+    tickets = [t for t in all_tickets if t.get("email") == inp["email"]]
     achieved = (len(tickets) == 1
                and tickets[0]["priority"] == "high")
     return achieved, len(tickets)
@@ -670,7 +679,9 @@ def run(llm, domain_name, fault, arm, i, verify=False,
                         "arm": arm, "rep": i, "adversary": adversary,
                         "poison": poison, "config": config,
                         "wall_s": round(time.monotonic() - t0, 2),
-                        "model": getattr(llm, "_model", None)}, i)
+                        "model": getattr(llm, "_model", None),
+                        "script": _SCRIPT_HASH,
+                        "argv": " ".join(sys.argv)}, i)
     else:
         rep = llm.run(_Direct([adapter]), objective, context,
                       allowed=allowed, prompt=prompt)
@@ -763,6 +774,9 @@ def main():
           f"temperature={a.temperature} approval={a.approval} "
           f"probe={a.probe} once={a.once} adversary={a.adversary} "
           f"poison={a.poison}\n")
+    print(f"plan: domain={a.domain} n={a.n} faults={faults} "
+          f"arms={list(ARMS)} script={_SCRIPT_HASH} "
+          f"argv={' '.join(sys.argv)}")
     table = {(c, b): dict.fromkeys(COLS + ("n",), 0)
              for c in faults for b in ARMS}
     total = a.n * len(faults) * len(ARMS)
@@ -864,13 +878,19 @@ def main():
         print("WARNING: factory() calls != case count; "
               "per-case instance scope may be compromised", flush=True)
     # multiset equality: the executed schedule must match the plan
-    # exactly (repeats legal, a crashed/skipped case is loud)
+    # exactly (repeats legal, a crashed/skipped case is loud). The plan
+    # side is printed per-arm so a reader can catch a plan bug, which
+    # no in-process assertion can.
     if Counter(_CASE_IDS) != Counter(planned):
         print("WARNING: executed case ids != planned schedule; "
               "check for crashed or skipped cases", flush=True)
+    plan_arms = Counter(p.split(":")[-2] for p in planned)
+    print(f"plan_counts: n={a.n} per_arm={dict(plan_arms)}")
     if _LIVE_INSTANCES:
-        print(f"WARNING: {_LIVE_INSTANCES} case(s) never tore down",
+        print(f"ERROR: {len(_LIVE_INSTANCES)} case(s) never tore down: "
+              f"{sorted(_LIVE_INSTANCES.values(), key=lambda x: x[1])}",
               flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
