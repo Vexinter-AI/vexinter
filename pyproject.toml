@@ -81,3 +81,6 @@ artifacts = ["vexinter/app/dist/**"]
 # the sdist too or it never reaches the wheel.
 [tool.hatch.build.targets.sdist]
 artifacts = ["vexinter/app/dist/**"]
+# bench-results/ is committed benchmark evidence (~1.5k trace files);
+# it stays in the repo but does not belong in the source tarball.
+exclude = ["/bench-results"]
