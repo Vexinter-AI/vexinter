@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -243,6 +244,76 @@ class NodeResult(BaseModel):
 
 
 NodeResult.model_rebuild()
+
+
+class VerdictAction(str, Enum):
+    """Closed enum of recovery actions a verdict can suggest."""
+
+    REVERIFY = "reverify"
+    RETRY = "retry"
+    COMPENSATE = "compensate"
+    HUMAN = "human"
+
+
+# Bump when the enum or the reason->action mapping changes; stamped on
+# every verdict so stored rows stay interpretable.
+ACTION_SCHEMA_VERSION = 1
+
+# Declared mapping from node failure reasons to the recovery action
+# they imply. Reasons absent from this table are unmodeled: their raw
+# string is preserved in `unmodeled_reason` and counted, never silently
+# defaulted (a sustained nonzero count means the enum is too tight).
+_REASON_ACTION = {
+    # Read-side problems: a fresh verification may land on consistent,
+    # reachable, independent evidence.
+    "consistency": VerdictAction.REVERIFY,
+    "unavailable": VerdictAction.REVERIFY,
+    "not_independent": VerdictAction.REVERIFY,
+    # The untouched-scope baseline is fixed at task creation; no
+    # re-verification can produce it.
+    "no_baseline": VerdictAction.HUMAN,
+    # Required step evidence missing: the work itself must be redone.
+    "step_missing": VerdictAction.RETRY,
+    "no_result": VerdictAction.RETRY,
+    # A binding or reference cannot resolve: operator input is wrong.
+    "unresolved_reference": VerdictAction.HUMAN,
+}
+
+_ACTION_PRIORITY = {
+    VerdictAction.HUMAN: 0,
+    VerdictAction.COMPENSATE: 1,
+    VerdictAction.RETRY: 2,
+    VerdictAction.REVERIFY: 3,
+}
+
+
+def derive_action(root: NodeResult | None
+                  ) -> tuple[VerdictAction | None, list[str]]:
+    """Maps failure reasons in the verdict tree to one suggested
+    recovery action (the most restrictive among modeled reasons).
+
+    Returns (action, unmodeled_reasons). `met` verdicts and verdicts
+    whose failures carry no modeled reason yield action=None.
+    """
+    if root is None or root.outcome == "met":
+        return None, []
+    actions: list[VerdictAction] = []
+    unmodeled: list[str] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.children)
+        if node.outcome == "met" or not node.reason:
+            continue
+        action = _REASON_ACTION.get(node.reason)
+        if action is None:
+            if node.reason not in unmodeled:
+                unmodeled.append(node.reason)
+        else:
+            actions.append(action)
+    if not actions:
+        return None, unmodeled
+    return min(actions, key=lambda a: _ACTION_PRIORITY[a]), unmodeled
 
 
 class EvalContext:

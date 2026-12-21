@@ -3,12 +3,15 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from .conditions import (
+    ACTION_SCHEMA_VERSION,
     EvalContext,
     Evidence,
     NodeResult,
     Outcome,
+    VerdictAction,
     _same,
     combine_all,
+    derive_action,
     eval_condition,
     snapshot_key,
     validate_condition,
@@ -29,6 +32,13 @@ class VerdictResult(BaseModel):
     detail: str | None = None
     tree: NodeResult | None = None
     event_id: str | None = None
+    # First-class suggested recovery action derived from the tree's
+    # failure reasons; consumers branch on this instead of unpacking
+    # node reasons. `unmodeled_reason` keeps raw reasons the mapping
+    # does not know; `action_schema` versions the enum/mapping.
+    action: VerdictAction | None = None
+    unmodeled_reason: list[str] | None = None
+    action_schema: int = ACTION_SCHEMA_VERSION
 
     def explain(self) -> str:
         """Human-readable verdict: status header plus one line per
@@ -179,10 +189,12 @@ class Verifier:
         """Turns an already-computed evaluation result into a verdict and,
         if `record`, logs it as evidence (uncertainty is preserved
         in the log, not only in memory)."""
+        action, unmodeled = derive_action(root)
         v = VerdictResult(
             status=root.outcome, task_id=run.task_id, execution_id=run.execution_id,
             checked_at=now(), provisional=root.provisional,
-            followup_required=root.followup, detail=root.detail, tree=root)
+            followup_required=root.followup, detail=root.detail, tree=root,
+            action=action, unmodeled_reason=unmodeled or None)
         if record:
             delta_s = None
             if action_ts is not None and v.checked_at is not None:
@@ -203,6 +215,10 @@ class Verifier:
                          "verify_read_delta_s": delta_s,
                          "last_action_ts": (action_ts.isoformat()
                                             if action_ts else None),
+                         "action": (v.action.value if v.action else None),
+                         "unmodeled_reason": v.unmodeled_reason,
+                         "unmodeled_reason_count": len(unmodeled),
+                         "action_schema": v.action_schema,
                          "checks": root.flatten(),
                          # Deterministic per-execution salt: the stored
                          # observed_hash stays recomputable post-mortem

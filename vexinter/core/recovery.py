@@ -19,6 +19,7 @@ from .tools import (
     Intermediary,
     OperationClass,
     UnknownToolError,
+    effective_operation_class,
 )
 
 # Per-execution event scans are bounded by design (budgets,
@@ -377,7 +378,7 @@ class RecoveryEngine:
             spec = self._int.spec_of(tool)
         except UnknownToolError:
             return None
-        return self._policies.get(spec.operation_class)
+        return self._policies.get(effective_operation_class(spec))
 
     def handle_discrepancy(self, run, verdict, failed_tool=None,
                            invoked_event=None):
@@ -413,14 +414,15 @@ class RecoveryEngine:
         approval = False
         if policy is not None:
             spec = self._int.spec_of(failed_tool)
+            op_class = effective_operation_class(spec)
             approval = (not spec.supports_idempotency
-                          and spec.operation_class != OperationClass.READ
+                          and op_class != OperationClass.READ
                           and spec.retry_approval == "human"
                           and "retry" in policy.allowed)
             retry_safe = (
                 "retry" in policy.allowed
                 and case.attempts < policy.max_retries
-                and (spec.operation_class == OperationClass.READ
+                and (op_class == OperationClass.READ
                      or spec.supports_idempotency
                      or self._effect_ruled_out(run, failed_tool,
                                                 case.invoked_event)))   

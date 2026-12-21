@@ -61,6 +61,12 @@ def compute_metrics(store) -> dict:
     tool_rejects = Counter(
         (e.payload or {}).get("reason", "unknown") for e in events
         if e.type == EventType.TOOL_REJECTED and e.payload)
+    verdict_actions = Counter(
+        (e.payload or {}).get("action") or "none"
+        for e in events if e.type == EventType.VERIFIER_VERDICT)
+    unmodeled_reasons = Counter(
+        r for e in events if e.type == EventType.VERIFIER_VERDICT
+        for r in ((e.payload or {}).get("unmodeled_reason") or []))
     return {
         "executions": len(by_exec),
         "final_states": dict(final),
@@ -76,4 +82,9 @@ def compute_metrics(store) -> dict:
                                  + msg_rejects.get("tampering", 0)),
         "message_rejections_by_reason": dict(msg_rejects),
         "tool_rejections_by_reason": dict(tool_rejects),
+        "verdict_actions": dict(verdict_actions),
+        # Fall-throughs of the verdict action mapping: a sustained
+        # nonzero count means the reason->action enum is too tight.
+        "unmodeled_reason_count": sum(unmodeled_reasons.values()),
+        "unmodeled_reasons": dict(unmodeled_reasons),
     }

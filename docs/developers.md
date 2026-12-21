@@ -835,6 +835,24 @@ below; "just retry" and "give up after N" are both wrong defaults.
   cases escalate to the human decision queue, which re-verifies
   state before executing anything.
 
+**Operation classes are fail-closed.** The class that governs
+recovery is the *effective* one: a floor derived from observable
+shape (`method`, `supports_idempotency`, `compensation`,
+`effect_probe`, `once_per_execution`) that a declared
+`operation_class` can only escalate above, never lower. A tool with
+no shape hints and no declaration is treated as
+`EFFECTFUL_IRREVERSIBLE`, so declare the class (or the shape) on
+every `ToolSpec` you register.
+
+**Verdicts carry a suggested action.** `verdict.action` is a closed
+enum (`reverify`, `retry`, `compensate`, `human`) derived from the
+failure reasons in the verdict tree, so consumers branch on one
+field instead of unpacking node reasons. Reasons the mapping does
+not know are preserved raw in `verdict.unmodeled_reason` and counted
+in `/metrics` (`unmodeled_reason_count`): a sustained nonzero count
+means the mapping needs a new entry. `verdict.action_schema`
+versions the enum so stored verdicts stay interpretable.
+
 **Bounded backoff when you must re-issue work.** When
 `inconclusive` means the *operation itself* must be retried (a tool
 call timed out, the source was briefly unreachable), retry with

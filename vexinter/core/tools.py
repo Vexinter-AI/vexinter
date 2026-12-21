@@ -104,12 +104,72 @@ class ToolSpec(BaseModel):
     description: str = ""
     input_schema: dict = Field(default_factory=dict)
     operation_class: OperationClass = OperationClass.READ
+    # HTTP verb hint when the tool wraps a REST call. It is shape
+    # evidence for the operation-class floor, not a declaration.
+    method: str | None = None
     supports_idempotency: bool = False
     required_permissions: list[str] = Field(default_factory=list)
     compensation: ToolCompensation | None = None
     effect_probe: ToolProbe | None = None
     retry_approval: Literal["auto", "human"] = "auto"
     once_per_execution: bool = False
+
+
+# Caution ordering for operation classes: higher rank = more
+# restrictive recovery posture. The declared label may only escalate
+# above the shape-derived floor, never de-escalate below it.
+_CLASS_RANK = {
+    OperationClass.READ: 0,
+    OperationClass.IDEMPOTENT_WRITE: 1,
+    OperationClass.REVERSIBLE_WRITE: 2,
+    OperationClass.EFFECTFUL_IRREVERSIBLE: 3,
+}
+
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_IDEMPOTENT_METHODS = frozenset({"PUT", "DELETE"})
+
+
+def operation_class_floor(spec: ToolSpec) -> OperationClass | None:
+    """Lowest operation class the observable shape already implies.
+
+    Returns None when the spec carries no shape signal at all (no HTTP
+    method, no idempotency/compensation/probe hints): the caller then
+    falls back to the declared class or the cautious residue default.
+    """
+    method = (spec.method or "").strip().upper()
+    if method in _READ_METHODS:
+        return OperationClass.READ
+    if spec.supports_idempotency or method in _IDEMPOTENT_METHODS:
+        return OperationClass.IDEMPOTENT_WRITE
+    if method in {"POST", "PATCH"}:
+        # Ambiguous residue: a write without idempotency support may or
+        # may not have happened on retry.
+        return OperationClass.EFFECTFUL_IRREVERSIBLE
+    if spec.compensation is not None or spec.effect_probe is not None:
+        return OperationClass.REVERSIBLE_WRITE
+    if spec.once_per_execution:
+        return OperationClass.IDEMPOTENT_WRITE
+    return None
+
+
+def effective_operation_class(spec: ToolSpec) -> OperationClass:
+    """Operation class that governs recovery and policy decisions.
+
+    A declared `operation_class` can only escalate above the
+    shape-derived floor; the ambiguous residue (no shape signal and no
+    declaration) resolves to the most cautious class until shape or
+    declaration lowers it.
+    """
+    declared = (spec.operation_class
+                if "operation_class" in spec.model_fields_set else None)
+    floor = operation_class_floor(spec)
+    if floor is None:
+        return (declared if declared is not None
+                else OperationClass.EFFECTFUL_IRREVERSIBLE)
+    if declared is None:
+        return floor
+    return (declared if _CLASS_RANK[declared] >= _CLASS_RANK[floor]
+            else floor)
 
 
 class OperationRequest(BaseModel):
@@ -709,7 +769,8 @@ class Intermediary:
             execution_id=ctx.execution_id,
             instance_id=ctx.instance_id,
             credential_id=ctx.credential_id,
-            metadata={"operation_class": spec.operation_class.value},
+            metadata={"operation_class":
+                      effective_operation_class(spec).value},
         )
         decision = self._policy.evaluate(policy_ctx)
         if decision == PolicyDecision.DENY:
@@ -837,7 +898,7 @@ class Intermediary:
 
         elif (
             not spec.supports_idempotency
-            and spec.operation_class != OperationClass.READ
+            and effective_operation_class(spec) != OperationClass.READ
             and not retry_authorized
             and self._retry_blocked(ctx, tool, args)
         ):

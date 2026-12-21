@@ -18,7 +18,13 @@ from .recovery import (
 from .statemachine import ExecutionState, state_from_verdict
 from .store import EventQuery
 from .taskrun import TaskRun
-from .tools import IndeterminateOutcome, Intermediary, OperationClass, SourceRouter
+from .tools import (
+    IndeterminateOutcome,
+    Intermediary,
+    OperationClass,
+    SourceRouter,
+    effective_operation_class,
+)
 from .verifier import Verifier
 
 _log = logging.getLogger(__name__)
@@ -109,12 +115,13 @@ class CoordinatedRecovery:
 
     def _choose_strategy(self, run, order, done, failed_step) -> RecoveryStrategy:
         spec = self._int.spec_of(failed_step.tool)
-        policy = self._policies.get(spec.operation_class)
+        op_class = effective_operation_class(spec)
+        policy = self._policies.get(op_class)
         retries = self._count_retries(run, failed_step, done)
 
         if (policy is not None and "retry" in policy.allowed
-                and spec.operation_class in (OperationClass.READ,
-                                             OperationClass.IDEMPOTENT_WRITE)
+                and op_class in (OperationClass.READ,
+                                 OperationClass.IDEMPOTENT_WRITE)
                 and spec.supports_idempotency
                 and retries < policy.max_retries):
             return RecoveryStrategy.FORWARD
