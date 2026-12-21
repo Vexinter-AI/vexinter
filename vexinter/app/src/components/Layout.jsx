@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api, isAuthed, logout } from "../api";
 import { getVersion } from "../version";
 import { useTheme } from "../theme";
-import logo from "../assets/vexinter-logo.svg";
+import logo from "../assets/vexinter-mark.svg";
 
 const I = {
   panel: ["M22 12h-4l-3 9L9 3l-3 9H2"],
@@ -93,7 +93,10 @@ export default function Layout() {
           className="logo"
           style={{ justifyContent: "space-between", alignItems: "center" }}
         >
-          <img src={logo} alt="Vexinter" className="logo-img" />
+          <span className="logo-lockup">
+            <img src={logo} alt="" className="logo-img" />
+            <b>vexinter</b>
+          </span>
           <span
             className="badge"
             style={{

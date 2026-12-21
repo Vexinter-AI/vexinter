@@ -8,8 +8,8 @@ export const STATES = ['in_progress', 'pending_verification',
   'provisionally_satisfied', 'satisfied', 'failed', 'inconclusive',
   'pending_recovery', 'pending_human_decision'];
 export const STATE_COLOR = { in_progress: '#4da3ff',
-  pending_verification: '#8f8fff', satisfied: '#36EB50',
-  provisionally_satisfied: '#97EB11', failed: '#ff5d5d',
+  pending_verification: '#8f8fff', satisfied: '#3f9e62',
+  provisionally_satisfied: '#a3c14a', failed: '#ff5d5d',
   inconclusive: '#ffb02e', pending_recovery: '#ff9130',
   pending_human_decision: '#ff5d8f' };
 export const MACHINE = {
@@ -100,7 +100,7 @@ export function Bars({ data }) {
         tick={{ fill: 'var(--muted)', fontSize: 11 }} axisLine={false}
         tickLine={false} />
       <Tooltip cursor={{ fill: 'rgba(128,128,128,.08)' }} contentStyle={tipStyle} />
-      <Bar dataKey="value" fill="#36EB50" radius={[0, 7, 7, 0]} barSize={16} />
+      <Bar dataKey="value" fill="#3f9e62" radius={[0, 7, 7, 0]} barSize={16} />
     </BarChart></ResponsiveContainer>;
 }
 

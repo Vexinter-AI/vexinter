@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <linearGradient id="verde" x1="0" y1="0" x2="192" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f9e62"/>
+      <stop offset="1" stop-color="#3f9e62"/>
+    </linearGradient>
+    <mask id="hueco" maskUnits="userSpaceOnUse" x="0" y="0" width="192" height="192">
+      <rect x="24" y="24" width="144" height="144" rx="14" fill="#fff"/>
+      <rect x="24" y="24" width="144" height="144" rx="14" fill="#fff" transform="rotate(45 96 96)"/>
+      <rect x="60" y="60" width="72" height="72" rx="7" fill="#000"/>
+      <rect x="60" y="60" width="72" height="72" rx="7" fill="#000" transform="rotate(45 96 96)"/>
+    </mask>
+  </defs>
+  <rect width="192" height="192" fill="url(#verde)" mask="url(#hueco)"/>
+</svg>

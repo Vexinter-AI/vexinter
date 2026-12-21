@@ -46,8 +46,8 @@ export default function Graph({ graph, theme, onSelect }) {
           opacity: .55 } },
         { selector: 'edge.compenso_a', style: { 'line-color': '#ff5d5d',
           'target-arrow-color': '#ff5d5d', 'line-style': 'dashed' } },
-        { selector: 'edge.depende_de', style: { 'line-color': '#36EB50',
-          'target-arrow-color': '#36EB50', 'line-style': 'dashed' } },
+        { selector: 'edge.depende_de', style: { 'line-color': '#3f9e62',
+          'target-arrow-color': '#3f9e62', 'line-style': 'dashed' } },
         { selector: 'edge.fue_verificado_por', style: {
           'line-color': '#22b45a', 'target-arrow-color': '#22b45a' } },
       ],

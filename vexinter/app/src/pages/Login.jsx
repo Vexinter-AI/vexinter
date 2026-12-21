@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { login } from "../api";
 import { getVersion } from "../version";
-import logo from "../assets/vexinter-logo.svg";
+import logo from "../assets/vexinter-mark.svg";
 
 export default function Login() {
   const { t } = useTranslation();
@@ -35,7 +35,10 @@ export default function Login() {
     <div className="login-wrap">
       <form className="glass login-card" onSubmit={submit}>
         <div className="logo" style={{ justifyContent: 'center', marginBottom: 8 }}>
-          <img src={logo} alt="Vexinter" className="logo-img" style={{ height: 38 }} />
+          <span className="logo-lockup" style={{ gap: 12 }}>
+            <img src={logo} alt="" className="logo-img" style={{ height: 44 }} />
+            <b style={{ fontSize: 30 }}>vexinter</b>
+          </span>
         </div>
         <p className="muted" style={{ marginBottom: 20, textAlign: 'center' }}>
           {t("common.subtitle")}
