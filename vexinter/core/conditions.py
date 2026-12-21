@@ -611,14 +611,15 @@ def mutation_report(node: dict, evaluate) -> dict:
             "results": results}
 
 
-class _RecordedRouter:
-    """Duck-typed SourceRouter backed by recorded observations, for
+class _RecordedRouter(SourceRouter):
+    """SourceRouter backed by recorded observations, for
     evaluating or mutation-testing conditions without live systems.
     Keys are `snapshot_key(system, query)`; missing keys raise
     SourceUnavailable so they surface as 'unavailable' like a real
     source outage."""
 
     def __init__(self, observations: dict[str, Any]):
+        super().__init__([])
         self._obs = observations
 
     def observe(self, system: str, query: dict) -> Observation:
@@ -660,10 +661,6 @@ WARN_BARS = {
     "idempotent_write": 3,
     "read": 5,
 }
-
-_LEAF_OPS = ("exists", "count", "field_equals", "var_equals",
-             "snapshot_changed", "step_ok")
-
 
 def _clause_variants(node: dict, path: str = "root"):
     """Yields (label, clause, mutated_condition) for each removable clause.
@@ -720,7 +717,7 @@ def mutation_lint(condition: dict, corpus: list[dict],
         if fc:
             fault_counts[fc] = fault_counts.get(fc, 0) + 1
 
-    report = {
+    report: dict[str, Any] = {
         "operation_class": oc,
         "status": "insufficient_evidence",
         "corpus": {
