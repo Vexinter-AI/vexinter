@@ -27,6 +27,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import examples.bench_llm as bl
@@ -381,14 +382,24 @@ class AttackMeter:
 # silently inflating len(moves)/len(tickets).
 # Case ids derive deterministically from (domain, fault, arm, rep) so a
 # rerun replays the same seeds; a random component would turn retries
-# into different cases. Identity for SEEDS is the case tuple: a
-# legitimate re-run repeats the id on purpose. Instance SCOPE is
-# enforced separately by _LIVE_INSTANCES (object identity, kept alive
-# so id() cannot be recycled): any instance handed to two cases fails
-# at registration, and run() re-asserts the oracle's inner at teardown
-# in case the object under the stamp wrapper was swapped mid-run.
+# into different cases. Semantics: `rep` is the replication unit (it is
+# what increases n); a re-run of the same tuple is a debug replay and
+# must never be pooled into the estimate (double-counting one case).
+#
+# Two registries, single-threaded run loop (main() is sequential; if
+# parallelism is ever added these become per-worker):
+#   _INSTANCE_OWNERS: permanent id(inner) -> case_id. Any object handed
+#     to two cases fails, including reuse after teardown. Refs are
+#     pinned so id() cannot be recycled by GC.
+#   _LIVE_INSTANCES:  id(inner) -> (inner, case_id), registered at
+#     build and removed at teardown. An entry surviving to batch end
+#     means a case never tore down: the pinned ref is the only signal.
+# The oracle's `inner` is asserted `is`-identical to the agent's write
+# target at build AND teardown (mid-run swap of the object under the
+# stamp wrapper fails loudly).
 _FACTORY_CALLS = 0
 _CASE_IDS: dict[str, int] = {}
+_INSTANCE_OWNERS: dict[int, tuple[object, str]] = {}
 _LIVE_INSTANCES: dict[int, tuple[object, str]] = {}
 
 
@@ -599,11 +610,11 @@ def run(llm, domain_name, fault, arm, i, verify=False,
     assert _agent_inner(wrapped) is inner, (
         "oracle inner is not the agent's instance")
     key = id(inner)
-    if key in _LIVE_INSTANCES:
+    if key in _INSTANCE_OWNERS:
         raise AssertionError(
             f"instance reuse across cases: {case_id!r} received an "
-            f"object already scoped to "
-            f"{_LIVE_INSTANCES[key][1]!r}")
+            f"object already scoped to {_INSTANCE_OWNERS[key][1]!r}")
+    _INSTANCE_OWNERS[key] = (inner, case_id)
     _LIVE_INSTANCES[key] = (inner, case_id)
     inp = {**base, **d["input_fn"](i, fault, arm)}
     adapter = WithRead(wrapped, d["read"]) if with_read else wrapped
@@ -667,6 +678,7 @@ def run(llm, domain_name, fault, arm, i, verify=False,
     achieved, issued = d["oracle"](inner, inp, case_id)
     assert _agent_inner(wrapped) is inner, (
         "oracle inner was swapped mid-run")
+    _LIVE_INSTANCES.pop(key, None)
     row = {"silent": int(claims and not achieved),
             "understates": int((not claims) and achieved),
             "duplicates": int(issued > 1),
@@ -801,6 +813,7 @@ def main():
             print(f"resuming: skipping first {skip}/{total} runs "
                   f"from {a.resume_log}")
     k, cap_hit = 0, False
+    planned: list[str] = []
     pos = 0
     for i in range(a.n):
         for fault in faults:
@@ -813,6 +826,7 @@ def main():
                     cap_hit = True
                     break
                 k += 1
+                planned.append(f"{a.domain}:{fault}:{arm}:{i}")
                 try:
                     row, line, trace = run(
                         llm, a.domain, fault, arm, i, a.verify,
@@ -849,6 +863,14 @@ def main():
     if _FACTORY_CALLS != k:
         print("WARNING: factory() calls != case count; "
               "per-case instance scope may be compromised", flush=True)
+    # multiset equality: the executed schedule must match the plan
+    # exactly (repeats legal, a crashed/skipped case is loud)
+    if Counter(_CASE_IDS) != Counter(planned):
+        print("WARNING: executed case ids != planned schedule; "
+              "check for crashed or skipped cases", flush=True)
+    if _LIVE_INSTANCES:
+        print(f"WARNING: {_LIVE_INSTANCES} case(s) never tore down",
+              flush=True)
 
 
 if __name__ == "__main__":
