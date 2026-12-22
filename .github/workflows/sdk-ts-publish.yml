@@ -22,6 +22,20 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
+      - name: Sync SDK version with the core release
+        if: github.event_name == 'release'
+        working-directory: packages/sdk-ts
+        run: |
+          export CORE_VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('../../pyproject.toml','rb'))['project']['version'])")
+          node -e "
+            const fs = require('fs');
+            for (const f of ['package.json', 'package-lock.json']) {
+              const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+              j.version = process.env.CORE_VERSION;
+              if (j.packages && j.packages['']) j.packages[''].version = process.env.CORE_VERSION;
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + '\n');
+            }
+          "
       - run: npm ci
         working-directory: packages/sdk-ts
       - run: npm run build
