@@ -214,8 +214,10 @@ class Task:
         tr.transition(self.run, state_from_verdict(v.status, v.provisional),
                       f"verdict: {v.status}")
         if v.status == "inconclusive" or v.followup_required:
-            self._rt.scheduler.schedule(self.run, self._rt.followup_delay_s,
-                                        reason="inconclusive or provisional result")
+            self._rt.scheduler.schedule(
+                self.run, self._rt.followup_delay_s,
+                reason="inconclusive or provisional result",
+                deadline=v.confirm_deadline)
         return v
 
     def recover(self, failed_tool: str | None = None,
@@ -245,7 +247,8 @@ class Task:
                               or v.followup_required):
             self._rt.scheduler.schedule(
                 self.run, self._rt.followup_delay_s,
-                reason="inconclusive or provisional result")
+                reason="inconclusive or provisional result",
+                deadline=v.confirm_deadline)
         return v
 
     def run_followups(self, at=None):

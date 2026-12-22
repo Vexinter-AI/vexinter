@@ -205,9 +205,17 @@ class ToolAdapter(Protocol):
 
     If a system does not allow observing the real state, its adapter must
     reflect that (consistency='unknown') instead of faking evidence.
+
+    Optional `staleness_bound_s`: the read-after-write bound the system
+    promises for 'eventual' observations, in seconds. It is a declared
+    promise, not a measured distribution: the re-verification deadline
+    is anchored on it, and the observed read deltas test whether the
+    promise holds. Adapters that cannot bound their lag must leave it
+    unset (no deadline is derived for them).
     """
 
     system: str
+    staleness_bound_s: float | None
 
     def tools(self) -> dict[str, ToolSpec]: ...
     def invoke(self, tool: str, req: OperationRequest) -> OperationResult: ...
@@ -253,6 +261,15 @@ class SourceRouter:
                     time.sleep(self._backoff * (2 ** attempt))
         assert last is not None
         raise last
+
+    def staleness_bound(self, system: str) -> float | None:
+        """Read-after-write bound the system promises, or None when it
+        declares none. 'strong' reads never need it (bound 0)."""
+        adapter = self._by_system.get(system)
+        if adapter is None:
+            return None
+        bound = getattr(adapter, "staleness_bound_s", None)
+        return float(bound) if bound else None
 
 
 class CallContext(BaseModel):

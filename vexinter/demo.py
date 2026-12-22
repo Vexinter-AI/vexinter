@@ -92,12 +92,14 @@ class BillingSystem:
 
     def __init__(self, fail_first=0, supports_idempotency=True,
                  read_consistency="strong", leak_on_fail=False,
-                 probeable=False, approval="auto", once=False):
+                 probeable=False, approval="auto", once=False,
+                 staleness_bound_s=None):
         self._invoices: dict[str, dict] = {}
         self._idem: dict[str, dict] = {}
         self._fail_first = fail_first
         self._leak = leak_on_fail
         self._read_consistency = read_consistency
+        self.staleness_bound_s = staleness_bound_s
         self._synced = True
         self._supports_idem = supports_idempotency
         self._probeable = probeable   

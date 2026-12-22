@@ -67,6 +67,17 @@ def compute_metrics(store) -> dict:
     unmodeled_reasons = Counter(
         r for e in events if e.type == EventType.VERIFIER_VERDICT
         for r in ((e.payload or {}).get("unmodeled_reason") or []))
+    # Re-verification bound violations: verdicts whose read delta
+    # exceeded the staleness bound the sources promised. A sustained
+    # nonzero count means an adapter's declared bound does not hold.
+    bound_violations = sum(
+        1 for e in events
+        if e.type == EventType.VERIFIER_VERDICT
+        and (e.payload or {}).get("bound_exceeded"))
+    deadline_giveups = sum(
+        1 for e in events
+        if e.type == EventType.FOLLOWUP_EXECUTED
+        and (e.payload or {}).get("deadline_expired"))
     return {
         "executions": len(by_exec),
         "final_states": dict(final),
@@ -87,4 +98,6 @@ def compute_metrics(store) -> dict:
         # nonzero count means the reason->action enum is too tight.
         "unmodeled_reason_count": sum(unmodeled_reasons.values()),
         "unmodeled_reasons": dict(unmodeled_reasons),
+        "verify_bound_violations": bound_violations,
+        "followup_deadline_giveups": deadline_giveups,
     }

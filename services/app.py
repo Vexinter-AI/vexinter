@@ -1068,6 +1068,7 @@ def make_app(
                 run,
                 rt.followup_delay_s,
                 "inconclusive or provisional result",
+                deadline=v.confirm_deadline,
             )
         return v
 
@@ -1771,6 +1772,7 @@ def make_app(
                     run,
                     rt.followup_delay_s,
                     "inconclusive or provisional result",
+                    deadline=v.confirm_deadline,
                 )
         return {"verdict": v.model_dump(mode="json") if v else None}
 

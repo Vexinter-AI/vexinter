@@ -822,8 +822,21 @@ below; "just retry" and "give up after N" are both wrong defaults.
 
 - The service schedules a follow-up re-verification automatically
   whenever a verdict is `inconclusive` or `followup_required`
-  (`followup_delay_s`, 30 s by default; the reference scheduler makes
-  up to 3 attempts before handing the case to the recovery engine).
+  (`followup_delay_s`, 30 s by default). Retry spacing grows
+  geometrically rather than repeating a fixed interval: under
+  monotonic read lag extra reads add no information.
+- The re-verification deadline is the **bound the sources promise**,
+  not a measured distribution. Each adapter may declare
+  `staleness_bound_s`: the read-after-write bound its `eventual`
+  observations guarantee. The verifier stamps `confirm_deadline` on
+  the verdict (`last_action + max promised bound`); once it passes
+  without a `met` verdict the scheduler escalates to the recovery
+  engine instead of polling forever. Adapters that declare no bound
+  keep the attempt cap (3 tries). The observed lag is still recorded
+  (`verify_read_delta_s`, per-read `read_delta_s`) and compared against
+  the promise: `bound_exceeded` on the verdict and the
+  `verify_bound_violations` / `followup_deadline_giveups` metrics in
+  `/metrics` flag adapters whose declared bound does not hold.
 - `within_window` converts *known-lagging* sources into provisional
   `met` verdicts with a scheduled re-check, the right tool when the
   system settles on its own.

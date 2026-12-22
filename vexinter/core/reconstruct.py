@@ -110,11 +110,19 @@ class ServerRuntime(LocalRuntime):
                 continue
             hechas = [x for x in ejecutadas.get(eid, []) if x.ts >= ev.ts]
             n = len(hechas)
-            if n >= self.MAX_FOLLOWUP_ATTEMPTS:
+            p = ev.payload or {}
+            deadline = None
+            raw_deadline = p.get("deadline")
+            if raw_deadline:
+                try:
+                    deadline = datetime.fromisoformat(raw_deadline)
+                except (TypeError, ValueError):
+                    deadline = None
+            if deadline is None and n >= self.MAX_FOLLOWUP_ATTEMPTS:
                 continue
             if hechas and (hechas[-1].payload or {}).get("status") == "met":
                 continue
-            p = ev.payload or {}
             due = (now() if n else datetime.fromisoformat(
                 p.get("due_at", now().isoformat())))
-            self.scheduler.restore(run, p.get("reason", ""), due, n)
+            self.scheduler.restore(run, p.get("reason", ""), due, n,
+                                   deadline=deadline)

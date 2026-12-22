@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from pydantic import BaseModel
 
 from .conditions import (
@@ -39,6 +41,15 @@ class VerdictResult(BaseModel):
     action: VerdictAction | None = None
     unmodeled_reason: list[str] | None = None
     action_schema: int = ACTION_SCHEMA_VERSION
+    # Re-verification bound: how long after the last action the reads
+    # were expected to reflect it (the staleness bound the sources
+    # promise), and whether the observed delta broke that promise.
+    # `confirm_deadline` is the instant the promise expires; past it,
+    # further re-reads cannot be justified by the declared bound.
+    verify_read_delta_s: float | None = None
+    confirm_bound_s: float | None = None
+    confirm_deadline: datetime | None = None
+    bound_exceeded: bool = False
 
     def explain(self) -> str:
         """Human-readable verdict: status header plus one line per
@@ -183,6 +194,44 @@ class Verifier:
                                source=obs.source)],
             sensitive=True)
 
+    @staticmethod
+    def _iter_evidence(node: NodeResult):
+        yield from node.evidence
+        for c in node.children:
+            yield from Verifier._iter_evidence(c)
+
+    def _confirm_bound(self, root: NodeResult, action_ts):
+        """Promised re-verification bound for this verdict.
+
+        The deadline is the bound the sources promise, not a measured
+        distribution: 'strong' reads promise read-your-writes (bound
+        0), 'eventual' reads promise the adapter's declared
+        `staleness_bound_s`. The run's bound is the slowest promise
+        across the evidence read. If any read cannot promise a bound
+        ('unknown' consistency or an undeclared staleness bound) the
+        verdict gets no deadline and the scheduler falls back to its
+        attempt cap."""
+        bound = 0.0
+        promised = False
+        for ev in self._iter_evidence(root):
+            consistency = ev.consistency or "unknown"
+            if consistency == "strong":
+                continue
+            if consistency != "eventual":
+                return None, None
+            b = self._router.staleness_bound(ev.system or "")
+            if b is None:
+                return None, None
+            bound = max(bound, b)
+            promised = True
+        if not promised or action_ts is None:
+            return (bound if promised else None), None
+        try:
+            deadline = action_ts + timedelta(seconds=bound)
+        except Exception:  # noqa: BLE001 - metric only
+            return bound, None
+        return bound, deadline
+
     def from_node(self, run, root: NodeResult, scope: str = "task",
                   record: bool = True,
                   action_ts=None) -> VerdictResult:
@@ -195,13 +244,19 @@ class Verifier:
             checked_at=now(), provisional=root.provisional,
             followup_required=root.followup, detail=root.detail, tree=root,
             action=action, unmodeled_reason=unmodeled or None)
+        delta_s = None
+        if action_ts is not None and v.checked_at is not None:
+            try:
+                delta_s = (v.checked_at - action_ts).total_seconds()
+            except Exception:  # noqa: BLE001 - metric only
+                delta_s = None
+        v.verify_read_delta_s = delta_s
+        bound_s, deadline = self._confirm_bound(root, action_ts)
+        v.confirm_bound_s = bound_s
+        v.confirm_deadline = deadline
+        v.bound_exceeded = (delta_s is not None and bound_s is not None
+                            and delta_s > bound_s)
         if record:
-            delta_s = None
-            if action_ts is not None and v.checked_at is not None:
-                try:
-                    delta_s = (v.checked_at - action_ts).total_seconds()
-                except Exception:  # noqa: BLE001 - metric only
-                    delta_s = None
             ev = self._store.append(EventDraft(
                 type=EventType.VERIFIER_VERDICT, task_id=run.task_id,
                 execution_id=run.execution_id,
@@ -213,6 +268,10 @@ class Verifier:
                          # Large values flag verdicts resting on stale
                          # reads (replica lag, delayed observers).
                          "verify_read_delta_s": delta_s,
+                         "confirm_bound_s": bound_s,
+                         "confirm_deadline": (deadline.isoformat()
+                                              if deadline else None),
+                         "bound_exceeded": v.bound_exceeded,
                          "last_action_ts": (action_ts.isoformat()
                                             if action_ts else None),
                          "action": (v.action.value if v.action else None),
