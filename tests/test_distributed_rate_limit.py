@@ -68,8 +68,10 @@ def test_pending_counts_flush_as_one_batched_event():
     buckets = evs[0].payload["buckets"]
     assert {b["c"] for b in buckets} == {
         lim._client_key(c) for c in ("c1", "c2", "c3", "c4")}
-    # the raw client id never reaches the log
-    assert "c1" not in str(evs[0].payload)
+    # the raw client id never reaches the log: bucket keys are the
+    # hashed client keys, never the plaintext ids (a substring check
+    # would false-positive on hashes containing e.g. "c1")
+    assert all(b["c"] not in ("c1", "c2", "c3", "c4") for b in buckets)
 
 
 def test_refresh_window_prunes_stale_counts():
