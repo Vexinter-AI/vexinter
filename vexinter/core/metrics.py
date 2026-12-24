@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Collection
+from datetime import UTC, datetime
+from statistics import median
 
-from .events import Event, EventType
+from .events import Event, EventType, now
 from .statemachine import derive_execution_state
 from .store import EventQuery
 
 _METRICS_SCAN_LIMIT = 100_000
+
+
+def _aware(ts: datetime) -> datetime:
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
 
 
 def compute_metrics(store) -> dict:
@@ -100,4 +107,144 @@ def compute_metrics(store) -> dict:
         "unmodeled_reasons": dict(unmodeled_reasons),
         "verify_bound_violations": bound_violations,
         "followup_deadline_giveups": deadline_giveups,
+    }
+
+
+def approval_fatigue(store, approvers: Collection[str] | None = None) -> dict:
+    """Per-tool HITL approval telemetry, derived from the event log.
+
+    Joins HUMAN_DECISION_REQUESTED / HUMAN_DECISION_MADE /
+    CASE_RESOLVED per case. For each tool it reports:
+
+    - cases_requested / cases_decided / cases_pending: a pending case
+      has no decision yet, so its wait is right-censored and only
+      shows up in oldest_pending_s, never in the median.
+    - decisions / decisions_by_action: every HUMAN_DECISION_MADE
+      event (a case can produce several: 'reverify' does not resolve
+      it, so it can be decided again).
+    - approval_rate: share of decisions that authorized an execution
+      (action retry or compensate). 'reverify', 'close' and moot
+      approvals count as non-approvals. Lint signal only, never a
+      verdict input: it only means something when someone else could
+      have approved (see eligible_approvers).
+    - median_time_to_decide_s: latency from request to FIRST decision.
+    - operators: who actually decided, per tool.
+    - unattended_resolved: cases resolved without a human decision
+      (not expected today; kept so the join stays honest).
+
+    `approvers` is the caller-provided set of operator names eligible
+    to decide right now (the service knows the registry; the log does
+    not). Pass None when there is no registry (dev mode): the pool
+    size is then unknown rather than zero. eligible_approvers is the
+    covariate that separates structural self-approval (pool of one)
+    from behavioral fatigue.
+    """
+    requested: dict[str, dict] = {}
+    for e in store.query(EventQuery(
+            types={EventType.HUMAN_DECISION_REQUESTED},
+            limit=_METRICS_SCAN_LIMIT)):
+        p = e.payload or {}
+        cid = p.get("case_id")
+        if cid:
+            requested[cid] = {
+                "ts": _aware(e.ts),
+                "tool": (p.get("case") or {}).get("tool"),
+            }
+
+    hitl_tool: dict[str, str] = {}
+    for e in store.query(EventQuery(
+            types={EventType.HITL_REQUESTED},
+            limit=_METRICS_SCAN_LIMIT)):
+        p = e.payload or {}
+        if p.get("case_id") and p.get("tool"):
+            hitl_tool[p["case_id"]] = p["tool"]
+
+    made: dict[str, list[Event]] = defaultdict(list)
+    for e in store.query(EventQuery(
+            types={EventType.HUMAN_DECISION_MADE},
+            limit=_METRICS_SCAN_LIMIT)):
+        cid = (e.payload or {}).get("case_id")
+        if cid:
+            made[cid].append(e)
+
+    resolved = set()
+    for e in store.query(EventQuery(
+            types={EventType.CASE_RESOLVED},
+            limit=_METRICS_SCAN_LIMIT)):
+        cid = (e.payload or {}).get("case_id")
+        if cid:
+            resolved.add(cid)
+
+    def tool_of(cid: str) -> str:
+        req = requested.get(cid)
+        if req and req["tool"]:
+            return req["tool"]
+        return hitl_tool.get(cid) or "unknown"
+
+    tools: dict[str, dict] = {}
+
+    def slot(tool: str) -> dict:
+        return tools.setdefault(tool, {
+            "cases_requested": 0, "cases_decided": 0, "cases_pending": 0,
+            "unattended_resolved": 0, "decisions": 0, "_approved": 0,
+            "decisions_by_action": {}, "operators": {},
+            "_waits": [], "_pending_since": [],
+        })
+
+    for cid, req in requested.items():
+        b = slot(req["tool"] or hitl_tool.get(cid) or "unknown")
+        b["cases_requested"] += 1
+        evs = made.get(cid)
+        if evs:
+            b["cases_decided"] += 1
+            first = min(_aware(e.ts) for e in evs)
+            b["_waits"].append((first - req["ts"]).total_seconds())
+        elif cid in resolved:
+            b["unattended_resolved"] += 1
+        else:
+            b["cases_pending"] += 1
+            b["_pending_since"].append(req["ts"])
+
+    for cid, evs in made.items():
+        b = slot(tool_of(cid))
+        if cid not in requested:
+            b["cases_decided"] += 1
+        for e in evs:
+            p = e.payload or {}
+            action = p.get("action") or "unknown"
+            b["decisions"] += 1
+            b["_approved"] += int(action in {"retry", "compensate"})
+            acts = b["decisions_by_action"]
+            acts[action] = acts.get(action, 0) + 1
+            op = p.get("operator") or "unknown"
+            b["operators"][op] = b["operators"].get(op, 0) + 1
+
+    reference = now()
+    by_tool = {}
+    total_pending = 0
+    for tool, b in tools.items():
+        total_pending += b["cases_pending"]
+        waits = sorted(b["_waits"])
+        pending_ages = [(_aware(reference) - ts).total_seconds()
+                        for ts in b["_pending_since"]]
+        by_tool[tool] = {
+            "cases_requested": b["cases_requested"],
+            "cases_decided": b["cases_decided"],
+            "cases_pending": b["cases_pending"],
+            "unattended_resolved": b["unattended_resolved"],
+            "decisions": b["decisions"],
+            "decisions_by_action": b["decisions_by_action"],
+            "operators": b["operators"],
+            "approval_rate": (round(b["_approved"] / b["decisions"], 4)
+                              if b["decisions"] else None),
+            "median_time_to_decide_s": (round(median(waits), 3)
+                                        if waits else None),
+            "oldest_pending_s": (round(max(pending_ages), 3)
+                                 if pending_ages else None),
+        }
+    return {
+        "eligible_approvers": (len(approvers)
+                               if approvers is not None else None),
+        "pending_cases": total_pending,
+        "by_tool": by_tool,
     }

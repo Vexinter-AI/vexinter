@@ -50,7 +50,7 @@ from vexinter.core.events import (
     new_id,
 )
 from vexinter.core.graph import execution_graph
-from vexinter.core.metrics import compute_metrics
+from vexinter.core.metrics import approval_fatigue, compute_metrics
 from vexinter.core.multiagent import SubTaskLimitError
 from vexinter.core.observability import (
     HealthStatus,
@@ -3040,7 +3040,13 @@ def make_app(
     @app.get("/v1/admin/summary", dependencies=[Depends(require_admin)])
     def admin_summary():
         m = compute_metrics(rt.store)
-        return {"metrics": m, "cases": len(rt.human_queue.pending())}
+        # Approver pool = non-expired operator tokens, the same set
+        # require_admin accepts. In dev mode there is no registry:
+        # pass None so the pool size reads as unknown, not zero.
+        approvers = None if dev_mode else set(_spa_tokens())
+        return {"metrics": m, "cases": len(rt.human_queue.pending()),
+                "approval_fatigue": approval_fatigue(rt.store,
+                                                      approvers=approvers)}
 
     @app.get("/v1/billing/usage", dependencies=[Depends(require_admin)])
     def billing_usage():

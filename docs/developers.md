@@ -866,6 +866,20 @@ in `/metrics` (`unmodeled_reason_count`): a sustained nonzero count
 means the mapping needs a new entry. `verdict.action_schema`
 versions the enum so stored verdicts stay interpretable.
 
+**Approval-fatigue telemetry.** `/v1/admin/summary` includes an
+`approval_fatigue` block aggregated per tool from the event log:
+cases requested/decided/pending, decisions by action, approval rate
+(share of decisions that authorized an execution), median
+time-to-decide, pending backlog age and which operators decided.
+Pending cases are right-censored: they show up in
+`oldest_pending_s`, never in the median. `eligible_approvers` is the
+size of the operator pool that could have decided (non-expired
+tokens; `null` in dev mode where there is no registry). Use it as a
+lint input, never a verdict: the approval rate only means something
+when someone else could have said no — with a pool of one,
+self-approval is structural, not behavioral, and the median latency
+is the only honest signal.
+
 **Bounded backoff when you must re-issue work.** When
 `inconclusive` means the *operation itself* must be retried (a tool
 call timed out, the source was briefly unreachable), retry with
