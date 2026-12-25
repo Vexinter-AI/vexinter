@@ -202,6 +202,14 @@ The container does not terminate TLS. Put a reverse proxy in front
 (Caddy/Nginx/Traefik). Session cookies default to `Secure` +
 `SameSite=Strict`; keep `VEXINTER_COOKIE_SECURE=1` behind HTTPS.
 
+This topology is covered end to end by `tests/test_tls_proxy.py`:
+a real TLS-terminating proxy in front of a live uvicorn proves the
+app serves correctly, the session cookie keeps its `Secure` +
+`HttpOnly` + `SameSite=Strict` flags, `X-Forwarded-For` from a
+trusted (loopback) peer reaches the per-client login limiter, and
+redirects stay relative so no internal `http://` scheme leaks to
+the browser.
+
 For orchestrated deploys prefer Docker secrets / your secret manager
 over `env_file`; a single-host `.env` is acceptable for development.
 
