@@ -246,7 +246,8 @@ def build_envelope_for(recipient_enc_pub_b64: str, *, sender_keys,
                        from_agent: str, from_instance: str, credential_id: str,
                        to_agent: str, plaintext, sequence: int,
                        task_id: str | None = None,
-                       execution_id: str | None = None) -> Envelope:
+                       execution_id: str | None = None,
+                       ts: datetime | None = None) -> Envelope:
     """Core construction: valid embedded or against the service.
 
     The remote side obtains the recipient's public key over HTTP; the
@@ -273,7 +274,7 @@ def build_envelope_for(recipient_enc_pub_b64: str, *, sender_keys,
         message_id=new_id("msg"), from_agent=from_agent,
         from_instance=from_instance, from_credential=credential_id,
         to_agent=to_agent, task_id=task_id, execution_id=execution_id,
-        ts=now(), sequence=sequence)
+        ts=ts or now(), sequence=sequence)
     ct = AESGCM(key).encrypt(nonce, pt, _aad(header, body_hash))
     env = Envelope(header=header, body_hash=body_hash,
                   eph_pub=b64e(eph.public_key().public_bytes_raw()),

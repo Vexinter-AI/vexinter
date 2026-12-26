@@ -96,7 +96,7 @@ The numbers cited below come from it.
   (sender, recipient, timestamps, sizes), never content. Attacked
   55 ways in the messaging suite (forged signatures, replays,
   revoked credentials): every attack delivery was rejected and
-  audited, where an encrypt-and-send channel accepted 35 of them.
+  audited, where an encrypt-and-send channel accepted 45 of them.
   With a real model facing the inbox, injected instructions executed
   0/10 times through the governed channel versus 8/10 unfiltered
   ([§5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).

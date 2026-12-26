@@ -337,7 +337,7 @@ Measured, not just specified: a deterministic suite built from the
 service's own rejection reasons saw all 55 attack deliveries
 rejected *and audited* (forged signatures, replays, revoked or
 expired credentials, binding mismatches), where an encrypt-and-send
-envelope accepted 35 of them. With a real model facing the inbox,
+envelope accepted 45 of them. With a real model facing the inbox,
 injected instructions executed 0/10 times through the governed
 channel versus 8/10 unfiltered
 ([BENCHMARK.md §5](https://github.com/Vexinter-AI/vexinter/blob/HEAD/BENCHMARK.md#5-other-layers-secure-communication-and-dynamic-memory)).

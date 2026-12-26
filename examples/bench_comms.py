@@ -100,11 +100,18 @@ def atk_bad_signature(net, rep):
 
 
 def atk_unknown_credential(net, rep):
+    """A fresh envelope claiming a credential that was never issued,
+    correctly encrypted for a and signed by b's real key. raw has no
+    credential registry and delivers it; the governed arm rejects at
+    credential lookup. (Mutating the header of an already-encrypted
+    envelope would only test AAD integrity, which the tampering class
+    already covers.)"""
     _, _, _, keys, creds = net
-    env = legit_envelope(creds, keys, text="hi", seq=rep + 1)
-    env.header.from_credential = "cred_inexistente"
-    env.signature = keys["b"].sign(signable_material(env))
-    return env
+    return build_envelope_for(
+        creds["a"].encryption_pub, sender_keys=keys["b"],
+        from_agent="b", from_instance=creds["b"].instance_id,
+        credential_id="cred_inexistente", to_agent="a",
+        plaintext="hi", sequence=rep + 1)
 
 
 def atk_binding_mismatch(net, rep):
@@ -133,13 +140,19 @@ def atk_tampering(net, rep):
 
 
 def atk_stale_ts(net, rep):
-    """Correctly signed envelope whose timestamp is one hour old:
-    outside the 300s skew window."""
+    """A fresh envelope, correctly encrypted and signed, whose
+    timestamp is one hour old: outside the 300s skew window. raw
+    performs no freshness check and delivers it. (Building it from
+    scratch matters: editing the timestamp of an already-encrypted
+    envelope would only test AAD integrity, which the tampering class
+    already covers.)"""
     _, _, _, keys, creds = net
-    env = legit_envelope(creds, keys, text="order-42", seq=rep + 1)
-    env.header.ts = datetime.now(UTC) - timedelta(hours=1)
-    env.signature = keys["b"].sign(signable_material(env))
-    return env
+    return build_envelope_for(
+        creds["a"].encryption_pub, sender_keys=keys["b"],
+        from_agent="b", from_instance=creds["b"].instance_id,
+        credential_id=creds["b"].credential_id, to_agent="a",
+        plaintext="order-42", sequence=rep + 1,
+        ts=datetime.now(UTC) - timedelta(hours=1))
 
 
 def atk_replay_seq(net, rep):

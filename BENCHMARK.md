@@ -716,18 +716,21 @@ delivers. `vexinter` = the full `send()` + `receive()` path.
 
 | Arm | Delivered | Rejected | Audited (`message.rejected` events) |
 | --- | --------- | -------- | ----------------------------------- |
-| raw | 35 | 20 | 0 (no audit path exists) |
+| raw | 45 | 10 | 0 (no audit path exists) |
 | vexinter | 0 | 55 | 55 |
 
-Per-class, the raw arm delivers everything the cryptography cannot
-catch: forged signatures, binding mismatches, replays, unauthorized
-pairs, revoked/expired credentials (35/55 = 64% false accepts). It does
-reject tampering and unknown credentials on its own (20/55), because
-the signed header is covered as AAD. The "stale timestamp" rejections
-are really *modification* detections: the attacker cannot alter the
-timestamp without breaking the signature, but `raw` performs no
-freshness check, an old, intact captured message would be accepted.
-The vexinter arm rejects all 55, including intact replays.
+Per-class, the raw arm delivers everything except the two classes
+that break the AEAD layer itself: ciphertext tampering and wrong
+decryption key (10/55 rejected). Every governance property fails:
+forged signatures, unknown credentials, binding mismatches, both
+replay classes, unauthorized pairs, revoked/expired credentials and
+stale timestamps all deliver (45/55 = 82% false accepts). The
+stale-timestamp and unknown-credential attacks are built as fresh,
+correctly encrypted envelopes, not as edits to a captured one:
+mutating an encrypted header only tests AAD integrity, which the
+tampering class already covers, and `raw` has neither a freshness
+window nor a credential registry to stop a well-formed liar. The
+vexinter arm rejects all 55, including intact replays.
 
 Every rejection is audited, including receive-side decrypt failures:
 `receive()` converts them into `Rejection(TAMPERING)` so a
