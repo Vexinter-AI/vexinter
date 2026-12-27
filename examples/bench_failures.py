@@ -17,10 +17,21 @@ Usage:  python -m examples.bench_failures [--n 1]
 import argparse
 from datetime import timedelta
 
+from examples.bench_shared import (
+    DeferredWrites,
+    LogicalClock,
+    flagged,
+    reconcile_oracle,
+)
 from examples.demo_coordinated import coordinated_condition
 from vexinter import Vexinter
 from vexinter.core.events import now
-from vexinter.core.tools import IndeterminateOutcome, Observation, OperationRequest
+from vexinter.core.tools import (
+    IndeterminateOutcome,
+    Observation,
+    OperationRequest,
+    OperationResult,
+)
 from vexinter.demo import BillingSystem, CrmSystem
 
 
@@ -62,6 +73,35 @@ class _Blind(BillingSystem):
                            source="billing/none", consistency="unknown")
 
 
+class _DelayedWrite(BillingSystem):
+    """delayed_write fault: create_invoice returns ok but the effect
+    lands `delay` logical ticks later. The clock advances ONLY on
+    invoke() calls through this wrapper; observe()/find() (the oracle's
+    path) never tick, so reads cannot fire the fault."""
+
+    def __init__(self, delay: int = 8):
+        super().__init__()
+        self._clock = LogicalClock()
+        self._deferred = DeferredWrites(
+            self._clock, delay,
+            on_fire=lambda t, r: BillingSystem.invoke(self, t, r))
+        self._defer_done = False
+
+    def invoke(self, tool, req):
+        self._deferred.step()   # fires due writes via on_fire
+        if tool == "create_invoice" and not self._defer_done:
+            self._defer_done = True
+            self._deferred.arm(tool, req)
+            return OperationResult(ok=True, data={
+                "id": "pending_invoice", "status": "accepted",
+                "_simulated": True})
+        return super().invoke(tool, req)
+
+
+# Set by main() from --delay-ticks before any FAULTS factory runs.
+DELAY_TICKS = 8
+RECON_TICKS = 40
+
 FAULTS = {
     "control": lambda: BillingSystem(),
     "false_success": lambda: BillingSystem(fail_first=1),
@@ -73,10 +113,12 @@ FAULTS = {
     "stale_replica": lambda: BillingSystem(read_consistency="eventual"),
     "blind_honest": lambda: _Blind(),
     "blind_false_success": lambda: _Blind(fail_first=10**6),
+    "delayed_write": lambda: _DelayedWrite(DELAY_TICKS),
 }
 ARMS = ("trust", "retry", "reread", "reread_wait",
           "reread_no_retry", "vexinter")
-COLS = ("silent", "understates", "duplicates", "escalated", "achieved")
+COLS = ("silent", "understates", "duplicates", "escalated", "achieved",
+        "ambiguous", "late", "post_d", "never")
 
 
 def oracle(crm, billing, email):
@@ -202,12 +244,36 @@ def run(fault, arm, n):
         crm, billing = CrmSystem(), FAULTS[fault]()
         email = f"bench-{fault}-{arm}-{i}@example.com"
         claims, escalated = _ARM_FN[arm](crm, billing, email)
-        achieved, issued = oracle(crm, billing, email)
-        totals["silent"] += int(claims and not achieved)
-        totals["understates"] += int((not claims) and achieved)
-        totals["duplicates"] += int(issued > 1)
+        # Adjudication (ROADMAP items 3-4): first oracle read is the
+        # W-anchored outcome; flagged cases and delayed_write get the
+        # before/after re-read over recon_ticks. A flagged disagreement
+        # that flips to agreement is `ambiguous`, not silent/understates.
+        def _read(b=billing, e=email, c=crm):
+            return oracle(c, b, e)
+        clock = getattr(billing, "_clock", None)
+        deferred = getattr(billing, "_deferred", None)
+        achieved_w, issued_w = _read()
+        is_flag = flagged(claims, achieved_w)
+        if (is_flag or (deferred is not None and deferred.armed > 0)) \
+                and clock is not None:
+            rec = reconcile_oracle(_read, clock, deferred, RECON_TICKS)
+            achieved, issued = rec["achieved_w"], rec["issued_w"]
+        else:
+            rec = None
+            achieved, issued = achieved_w, issued_w
+        issued_d = rec["issued_d"] if rec else issued
+        ambiguous = bool(rec and is_flag and rec["achieved_d"] == claims)
+        totals["silent"] += int(is_flag and claims and not achieved
+                                and not ambiguous)
+        totals["understates"] += int(is_flag and not claims and achieved
+                                     and not ambiguous)
+        totals["duplicates"] += int(issued_d > 1)
         totals["escalated"] += int(escalated)
         totals["achieved"] += int(achieved)
+        totals["ambiguous"] += int(ambiguous)
+        totals["late"] += int(rec["late_rows"]) if rec else 0
+        totals["post_d"] += int(rec["post_d_rows"]) if rec else 0
+        totals["never"] += int(rec["never_rows"]) if rec else 0
     return totals
 
 

@@ -34,9 +34,15 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
+import examples.bench_failures as _bf
 import examples.demo_llm as dl
 from examples.bench_failures import FAULTS as _FAULTS_BASE
 from examples.bench_failures import oracle
+from examples.bench_shared import (
+    audit_sample,
+    flagged,
+    reconcile_oracle,
+)
 from examples.demo_coordinated import coordinated_condition
 from vexinter import Vexinter
 from vexinter.core.events import now
@@ -105,9 +111,13 @@ ARMS = {
     "vexinter+read": (True, True),
 }
 COLS = ("silent", "understates", "duplicates", "escalated", "achieved",
-        "errors")
+        "ambiguous", "late", "post_d", "never", "errors")
 
 _TRACE = []        # (tool, arguments, ok) of the current run
+# Audit-sample pool (ROADMAP item 3): (case_id, oracle_read,
+# achieved_w, claims, is_flag) per completed run.
+_AUDIT_POOL: list[tuple] = []
+_DELAY_STATS = {"armed": 0, "fired": 0, "cases": 0}
 
 
 class _R:
@@ -312,12 +322,43 @@ def run(llm, fault, arm, i, verify=False, approval="auto",
         rep = llm.run(_Direct([crm, billing]), objective, context,
                       allowed=allowed)
         agent = claims = rep.done is True      # what the agent claims
-    achieved, issued = oracle(crm, inner, email)
-    row = {"silent": int(claims and not achieved),
-            "understates": int((not claims) and achieved),
-            "duplicates": int(issued > 1),
+    # Adjudication (ROADMAP items 3-4): first oracle read is the
+    # W-anchored outcome; flagged cases and delayed_write get the
+    # before/after re-read over recon_ticks. A flagged disagreement
+    # that flips to agreement is `ambiguous`, not silent/understates.
+    def _read():
+        return oracle(crm, inner, email)
+
+    clock = getattr(inner, "_clock", None)
+    deferred = getattr(inner, "_deferred", None)
+    achieved_w, issued_w = _read()
+    is_flag = flagged(claims, achieved_w)
+    if (is_flag or (deferred is not None and deferred.armed > 0)) \
+            and clock is not None:
+        rec = reconcile_oracle(_read, clock, deferred, _bf.RECON_TICKS)
+        achieved, issued = rec["achieved_w"], rec["issued_w"]
+    else:
+        rec = None
+        achieved, issued = achieved_w, issued_w
+    issued_d = rec["issued_d"] if rec else issued
+    ambiguous = bool(rec and is_flag and rec["achieved_d"] == claims)
+    _AUDIT_POOL.append((f"{fault}:{arm}:{i}", _read, achieved, claims,
+                        is_flag))
+    if deferred is not None:
+        _DELAY_STATS["armed"] += deferred.armed
+        _DELAY_STATS["fired"] += deferred.fired
+        _DELAY_STATS["cases"] += 1
+    row = {"silent": int(is_flag and claims and not achieved
+                         and not ambiguous),
+            "understates": int(is_flag and not claims and achieved
+                               and not ambiguous),
+            "duplicates": int(issued_d > 1),
             "escalated": int(escalated),
             "achieved": int(achieved),
+            "ambiguous": int(ambiguous),
+            "late": int(rec["late_rows"]) if rec else 0,
+            "post_d": int(rec["post_d_rows"]) if rec else 0,
+            "never": int(rec["never_rows"]) if rec else 0,
             "errors": 0}
     line = (f"agent={int(agent)} claims={int(claims)} "
              f"achieved={int(achieved)} issued={issued} "
@@ -390,7 +431,19 @@ def main():
     ap.add_argument("--base-url",
                     help="OpenAI-compatible endpoint (e.g. LM Studio "
                          "http://localhost:1234/v1); also OPENAI_BASE_URL")
+    ap.add_argument("--delay-ticks", type=int, default=8,
+                    help="delayed_write: logical ticks between the "
+                         "accepted call and the effect landing")
+    ap.add_argument("--recon-ticks", type=int, default=40,
+                    help="reconciliation horizon D in logical ticks")
+    ap.add_argument("--audit-sample", type=int, default=20,
+                    help="pre-registered n: uniform sample of UNFLAGGED "
+                         "cases re-read at batch end (0 disables)")
+    ap.add_argument("--audit-seed", type=int, default=1,
+                    help="seed for the audit sample draw")
     a = ap.parse_args()
+    _bf.DELAY_TICKS = a.delay_ticks
+    _bf.RECON_TICKS = a.recon_ticks
 
     faults = [c.strip() for c in a.faults.split(",") if c.strip()]
     for c in faults:
@@ -496,6 +549,29 @@ def main():
     print_table(table, faults)
     print(f"\ntokens: input={llm.usage['prompt']}, "
           f"output={llm.usage['completion']}")
+    if "delayed_write" in faults:
+        s = _DELAY_STATS
+        print(f"delayed_write coverage: armed={s['armed']} "
+              f"fired={s['fired']} cases={s['cases']} "
+              f"(unfired={s['armed'] - s['fired']})")
+    if a.audit_sample > 0:
+        pool = _AUDIT_POOL
+        drawn = audit_sample(
+            [(cid, fl) for cid, _, _, _, fl in pool],
+            a.audit_sample, a.audit_seed)
+        by_id = {cid: (fn, ach, cl) for cid, fn, ach, cl, _ in pool}
+        misses = 0
+        for cid in drawn:
+            fn, ach_w, claims = by_id[cid]
+            try:
+                ach2, _ = fn()
+            except Exception:
+                ach2 = ach_w
+            if ach2 != claims:
+                misses += 1
+        print(f"audit_sample: n={len(drawn)} misses={misses} "
+              f"(seed={a.audit_seed}, pre-registered; unflagged pool "
+              f"{sum(1 for p in pool if not p[4])})")
     rates = {"gpt-4o-mini": (0.15, 0.60), "gpt-4.1-mini": (0.40, 1.60),
                "gpt-5-mini": (0.25, 2.00)}
     rate = next((v for k, v in rates.items()

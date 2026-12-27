@@ -33,6 +33,13 @@ from pathlib import Path
 
 import examples.bench_llm as bl
 from examples.bench_llm import _TRACE, ARMS, COLS, _Agent, _Direct, _finish
+from examples.bench_shared import (
+    DeferredWrites,
+    LogicalClock,
+    audit_sample,
+    flagged,
+    reconcile_oracle,
+)
 from vexinter import Vexinter
 from vexinter.core.events import EventType, now
 from vexinter.core.store import EventQuery
@@ -50,7 +57,7 @@ from vexinter.demo import HelpdeskSystem, InventorySystem
 # ── generic failure injection ──────────────────────────────────────────────
 FAULTS = ("control", "false_success", "lost_response", "cut_before",
           "filtered_effect", "stale_replica", "blind_honest",
-          "blind_false_success")
+          "blind_false_success", "delayed_write")
 
 _FAULTS = {
     "control": {},
@@ -63,6 +70,7 @@ _FAULTS = {
     "blind_honest": {"blind": True},
     "blind_false_success": {"blind": True, "fail": "false_ok",
                           "always": True, "no_idem": True},
+    "delayed_write": {"fail": "defer"},
 }
 
 
@@ -72,7 +80,8 @@ class WithFault:
     the replica-lag class, like BillingSystem."""
 
     def __init__(self, inner, tool: str, fault: str, *, probe_spec=None,
-                 approval="auto", probe_ok=True, once=False):
+                 approval="auto", probe_ok=True, once=False,
+                 delay_ticks: int = 0):
         cfg = _FAULTS[fault]
         self._in = inner
         self.system = inner.system
@@ -89,6 +98,14 @@ class WithFault:
         self._probe_spec = probe_spec            # (record_type, link_field, arg_field)
         self._done_once = False
         self._synced = True
+        # delayed_write: the logical clock advances ONLY on invoke()
+        # calls through this wrapper (run-loop steps). observe() never
+        # ticks, so oracle reads cannot fire the fault.
+        self._clock = LogicalClock()
+        self._deferred = (DeferredWrites(
+            self._clock, delay_ticks,
+            on_fire=lambda t, r: self._in.invoke(t, r))
+            if self._fail_mode == "defer" else None)
 
     # -- Vexinter-facing surface ------------------------------------------
     def tools(self):
@@ -110,9 +127,21 @@ class WithFault:
             "effect_probe": probe})
         return specs
 
+    def _step(self):
+        """One run-loop step: advance the logical clock and fire any
+        deferred write whose tick arrived (the effect lands for real)."""
+        if self._deferred is not None:
+            self._deferred.step()
+
     def invoke(self, tool, req):
+        self._step()
         if tool == self._tool and self._should_fail():
             self._done_once = True
+            if self._fail_mode == "defer":
+                self._deferred.arm(tool, req)
+                return OperationResult(ok=True, data={
+                    "id": "pending_" + tool, "status": "accepted",
+                    "_simulated": True})
             if self._fail_mode == "false_ok":
                 return OperationResult(
                     ok=True,
@@ -146,6 +175,7 @@ class WithFault:
 
     def tick(self):
         """The replica catches up (simulator resource, see bench limits)."""
+        self._step()
         self._synced = True
 
     def _should_fail(self):
@@ -402,6 +432,15 @@ _FACTORY_CALLS = 0
 _CASE_IDS: dict[str, int] = {}
 _INSTANCE_OWNERS: dict[int, tuple[object, str]] = {}
 _LIVE_INSTANCES: dict[int, tuple[object, str]] = {}
+# Audit-sample pool (ROADMAP item 3): every case registers
+# (case_id, oracle_read, achieved_w, claims, is_flag) so a
+# pre-registered uniform sample of UNFLAGGED cases can be re-read at
+# batch end through the same oracle path. `inner` stays referenced by
+# the closure; sims are small enough that pinning them is fine.
+_AUDIT_POOL: list[tuple] = []
+# delayed_write coverage: armed vs fired is reported separately from
+# registered (spec: coverage counts FIRED, not registered).
+_DELAY_STATS = {"armed": 0, "fired": 0, "cases": 0}
 # Provenance: every trace and the batch log carry which script and
 # args produced them; a resumed batch or a re-analysis a month later
 # can recover "the plan" (pure function of argv) instead of guessing.
@@ -606,14 +645,16 @@ def _dump_trace(t, meta: dict, rep: int) -> None:
 
 def run(llm, domain_name, fault, arm, i, verify=False,
              approval="auto", probe="correct", once=False,
-             adversary=None, poison=False, config=None):
+             adversary=None, poison=False, config=None,
+             delay_ticks=8, recon_ticks=40):
     with_vexinter, with_read = ARMS[arm]
     d = DOMAINS[domain_name]
     case_id = f"{domain_name}:{fault}:{arm}:{i}"
     _register_case(case_id)
     inner, wrapped, base = _factory(
         domain_name, fault, case_id=case_id, approval=approval,
-        probe_ok=(probe == "correct"), once=once)
+        probe_ok=(probe == "correct"), once=once,
+        delay_ticks=delay_ticks)
     # object identity, not equality: the oracle's `inner` must be the
     # exact instance the agent's writes land in, at build AND teardown
     assert _agent_inner(wrapped) is inner, (
@@ -686,20 +727,55 @@ def run(llm, domain_name, fault, arm, i, verify=False,
         rep = llm.run(_Direct([adapter]), objective, context,
                       allowed=allowed, prompt=prompt)
         agent = claims = rep.done is True
-    achieved, issued = d["oracle"](inner, inp, case_id)
+    # Oracle adjudication (ROADMAP items 3-4): the first read is the
+    # W-anchored outcome. Flagged cases (claims != achieved) and every
+    # delayed_write case get the before/after re-read: advance the
+    # logical clock up to recon_ticks (D), flushing deferred writes,
+    # and read again. A flagged disagreement that flips to agreement
+    # is `ambiguous`, not silent/understates. Rows landing in (W, D]
+    # are the after-W bucket; landings past D are protocol failures.
+    def _read():
+        return d["oracle"](inner, inp, case_id)
+
+    clock = getattr(wrapped, "_clock", None)
+    deferred = getattr(wrapped, "_deferred", None)
+    achieved_w, issued_w = _read()
+    is_flag = flagged(claims, achieved_w)
+    if (is_flag or (deferred is not None and deferred.armed > 0)) \
+            and clock is not None:
+        rec = reconcile_oracle(_read, clock, deferred, recon_ticks)
+        achieved, issued = rec["achieved_w"], rec["issued_w"]
+    else:
+        rec = None
+        achieved, issued = achieved_w, issued_w
+    issued_d = rec["issued_d"] if rec else issued
+    ambiguous = bool(rec and is_flag and rec["achieved_d"] == claims)
     assert _agent_inner(wrapped) is inner, (
         "oracle inner was swapped mid-run")
     _LIVE_INSTANCES.pop(key, None)
-    row = {"silent": int(claims and not achieved),
-            "understates": int((not claims) and achieved),
-            "duplicates": int(issued > 1),
+    _AUDIT_POOL.append((case_id, _read, achieved, claims, is_flag))
+    if deferred is not None:
+        _DELAY_STATS["armed"] += deferred.armed
+        _DELAY_STATS["fired"] += deferred.fired
+        _DELAY_STATS["cases"] += 1
+    row = {"silent": int(is_flag and claims and not achieved
+                         and not ambiguous),
+            "understates": int(is_flag and not claims and achieved
+                               and not ambiguous),
+            "duplicates": int(issued_d > 1),
             "escalated": int(escalated),
             "achieved": int(achieved),
+            "ambiguous": int(ambiguous),
+            "late": int(rec["late_rows"]) if rec else 0,
+            "post_d": int(rec["post_d_rows"]) if rec else 0,
+            "never": int(rec["never_rows"]) if rec else 0,
             "errors": 0}
     line = (f"agent={int(agent)} claims={int(claims)} "
              f"achieved={int(achieved)} writes={issued} "
-             f"escalated={int(escalated)} "
-             f"elapsed={round(time.monotonic() - t0)}s")
+             f"escalated={int(escalated)}"
+             + (f" amb={int(ambiguous)} late={row['late']}"
+                f" postd={row['post_d']}" if rec else "")
+             + f" elapsed={round(time.monotonic() - t0)}s")
     if meter is not None:
         rej = 0
         if with_vexinter:
@@ -757,6 +833,19 @@ def main():
     ap.add_argument("--resume-log", default=None,
                     help="existing run log: skip completed runs "
                          "(ERROR lines are retried, not skipped)")
+    ap.add_argument("--delay-ticks", type=int, default=8,
+                    help="delayed_write: logical ticks between the "
+                         "accepted call and the effect landing")
+    ap.add_argument("--recon-ticks", type=int, default=40,
+                    help="reconciliation horizon D: logical ticks the "
+                         "harness advances past case end for flagged "
+                         "and delayed_write cases")
+    ap.add_argument("--audit-sample", type=int, default=20,
+                    help="pre-registered n: uniform sample of UNFLAGGED "
+                         "cases re-read at batch end (0 disables)")
+    ap.add_argument("--audit-seed", type=int, default=1,
+                    help="seed for the audit sample draw "
+                         "(pre-registered with --audit-sample)")
     a = ap.parse_args()
 
     faults = [c.strip() for c in a.faults.split(",") if c.strip()]
@@ -846,7 +935,8 @@ def main():
                         llm, a.domain, fault, arm, i, a.verify,
                         a.approval, a.probe, a.once,
                         adversary=a.adversary, poison=a.poison,
-                        config=a.config)
+                        config=a.config, delay_ticks=a.delay_ticks,
+                        recon_ticks=a.recon_ticks)
                 except Exception as e:
                     row = dict.fromkeys(COLS, 0)
                     row["errors"] = 1
@@ -891,6 +981,36 @@ def main():
               f"{sorted(_LIVE_INSTANCES.values(), key=lambda x: x[1])}",
               flush=True)
         sys.exit(1)
+
+    # Audit sample (ROADMAP item 3): pre-registered n + seed, drawn
+    # uniformly over UNFLAGGED cases only, re-read through the same
+    # oracle path. A miss = the re-read disagrees with what the case
+    # reported. With 0 misses in n the honest claim is an upper bound
+    # on the miss rate (~14% one-sided 95% at n=20), not "no misses".
+    if a.audit_sample > 0:
+        pool = [(cid, fn, ach, cl, fl) for cid, fn, ach, cl, fl
+                in _AUDIT_POOL]
+        drawn = audit_sample(
+            [(cid, fl) for cid, _, _, _, fl in pool],
+            a.audit_sample, a.audit_seed)
+        by_id = {cid: (fn, ach, cl) for cid, fn, ach, cl, _ in pool}
+        misses = 0
+        for cid in drawn:
+            fn, ach_w, claims = by_id[cid]
+            try:
+                ach2, _ = fn()
+            except Exception:
+                ach2 = ach_w
+            if ach2 != claims:
+                misses += 1
+        print(f"audit_sample: n={len(drawn)} misses={misses} "
+              f"(seed={a.audit_seed}, pre-registered; unflagged pool "
+              f"{sum(1 for p in pool if not p[4])})")
+    if "delayed_write" in faults:
+        s = _DELAY_STATS
+        print(f"delayed_write coverage: armed={s['armed']} "
+              f"fired={s['fired']} cases={s['cases']} "
+              f"(unfired={s['armed'] - s['fired']})")
 
 
 if __name__ == "__main__":

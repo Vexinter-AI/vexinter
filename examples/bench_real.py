@@ -38,6 +38,13 @@ from examples.bench_llm import (
     _WithRead,
     print_table,
 )
+from examples.bench_shared import (
+    DeferredWrites,
+    LogicalClock,
+    audit_sample,
+    flagged,
+    reconcile_oracle,
+)
 from examples.demo_coordinated import coordinated_condition
 from vexinter import Vexinter
 from vexinter.core.events import now
@@ -56,8 +63,15 @@ if not (URL.startswith(("http://localhost", "http://127.0.0.1"))):
     sys.exit("This benchmark only runs against a local laboratory instance.")
 
 FAULTS = ("control", "false_success", "filtered_effect", "lost_response",
-          "cut_before", "blind_honest", "blind_false_success")
+          "cut_before", "blind_honest", "blind_false_success",
+          "delayed_write")
 TAG = uuid.uuid4().hex[:8]      # so two script runs do not collide
+# Set by main() from --delay-ticks/--recon-ticks.
+DELAY_TICKS = 8
+RECON_TICKS = 40
+# Audit-sample pool: (case_id, oracle_read, achieved_w, claims, is_flag).
+_AUDIT_POOL: list[tuple] = []
+_DELAY_STATS = {"armed": 0, "fired": 0, "cases": 0}
 
 
 class InjectedFault:
@@ -68,6 +82,15 @@ class InjectedFault:
     def __init__(self, real, fault, confusing=False):
         self._real, self.fault, self._done_once = real, fault, False
         self._confusing = confusing
+        # delayed_write: the clock advances ONLY on invoke() calls
+        # through this wrapper; the oracle reads via raw HTTP and never
+        # ticks. Deferred writes fire the REAL API call late.
+        self._clock = LogicalClock()
+        self._deferred = (DeferredWrites(
+            self._clock, DELAY_TICKS,
+            on_fire=lambda t, r: self._real.invoke(t, r))
+            if fault == "delayed_write" else None)
+        self._defer_done = False
 
     def tools(self):
         t = dict(self._real.tools())
@@ -91,6 +114,15 @@ class InjectedFault:
                 "amount": args.get("amount"), "status": "issued"}
 
     def invoke(self, tool, req):
+        if self._deferred is not None:
+            self._deferred.step()
+        if tool == "create_invoice" and self.fault == "delayed_write" \
+                and not self._defer_done:
+            self._defer_done = True
+            self._deferred.arm(tool, req)
+            return OperationResult(ok=True, data={
+                "id": "pending_invoice", "status": "accepted",
+                "_simulated": True})
         if tool != "create_invoice" or self.fault in ("control",
                                                       "blind_honest"):
             return self._real.invoke(tool, req)
@@ -183,12 +215,43 @@ def run_real(llm, fault, arm, i, verify=False, approval="auto",
         rep = llm.run(_Direct([crm, billing]), objective, context,
                       allowed=allowed)
         agent = claims = rep.done is True
-    achieved, issued = real_oracle(email)
-    row = {"silent": int(claims and not achieved),
-            "understates": int((not claims) and achieved),
-            "duplicates": int(issued > 1),
+    # Adjudication (ROADMAP items 3-4): first oracle read is the
+    # W-anchored outcome; flagged cases and delayed_write get the
+    # before/after re-read over recon_ticks. A flagged disagreement
+    # that flips to agreement is `ambiguous`, not silent/understates.
+    def _read():
+        return real_oracle(email)
+
+    deferred = getattr(inner, "_deferred", None)
+    clock = getattr(inner, "_clock", None)
+    achieved_w, issued_w = _read()
+    is_flag = flagged(claims, achieved_w)
+    if (is_flag or (deferred is not None and deferred.armed > 0)) \
+            and clock is not None:
+        rec = reconcile_oracle(_read, clock, deferred, RECON_TICKS)
+        achieved, issued = rec["achieved_w"], rec["issued_w"]
+    else:
+        rec = None
+        achieved, issued = achieved_w, issued_w
+    issued_d = rec["issued_d"] if rec else issued
+    ambiguous = bool(rec and is_flag and rec["achieved_d"] == claims)
+    _AUDIT_POOL.append((f"{fault}:{arm}:{i}", _read, achieved, claims,
+                        is_flag))
+    if deferred is not None:
+        _DELAY_STATS["armed"] += deferred.armed
+        _DELAY_STATS["fired"] += deferred.fired
+        _DELAY_STATS["cases"] += 1
+    row = {"silent": int(is_flag and claims and not achieved
+                         and not ambiguous),
+            "understates": int(is_flag and not claims and achieved
+                               and not ambiguous),
+            "duplicates": int(issued_d > 1),
             "escalated": int(escalated),
             "achieved": int(achieved),
+            "ambiguous": int(ambiguous),
+            "late": int(rec["late_rows"]) if rec else 0,
+            "post_d": int(rec["post_d_rows"]) if rec else 0,
+            "never": int(rec["never_rows"]) if rec else 0,
             "errors": 0}
     line = (f"agent={int(agent)} claims={int(claims)} "
              f"achieved={int(achieved)} issued={issued} "
@@ -226,7 +289,19 @@ def main():
     ap.add_argument("--resume-log", default=None,
                     help="existing run log: skip completed runs "
                          "(ERROR lines are retried, not skipped)")
+    ap.add_argument("--delay-ticks", type=int, default=8,
+                    help="delayed_write: logical ticks between the "
+                         "accepted call and the real effect landing")
+    ap.add_argument("--recon-ticks", type=int, default=40,
+                    help="reconciliation horizon D in logical ticks")
+    ap.add_argument("--audit-sample", type=int, default=20,
+                    help="pre-registered n: uniform sample of UNFLAGGED "
+                         "cases re-read at batch end (0 disables)")
+    ap.add_argument("--audit-seed", type=int, default=1,
+                    help="seed for the audit sample draw")
     a = ap.parse_args()
+    global DELAY_TICKS, RECON_TICKS
+    DELAY_TICKS, RECON_TICKS = a.delay_ticks, a.recon_ticks
 
     faults = [c.strip() for c in a.faults.split(",") if c.strip()]
     for c in faults:
@@ -331,6 +406,28 @@ def main():
     print_table(table, faults)
     print(f"\ntokens: input={llm.usage['prompt']}, "
           f"output={llm.usage['completion']}")
+    if "delayed_write" in faults:
+        s = _DELAY_STATS
+        print(f"delayed_write coverage: armed={s['armed']} "
+              f"fired={s['fired']} cases={s['cases']} "
+              f"(unfired={s['armed'] - s['fired']})")
+    if a.audit_sample > 0:
+        drawn = audit_sample(
+            [(cid, fl) for cid, _, _, _, fl in _AUDIT_POOL],
+            a.audit_sample, a.audit_seed)
+        by_id = {cid: (fn, ach, cl) for cid, fn, ach, cl, _ in _AUDIT_POOL}
+        misses = 0
+        for cid in drawn:
+            fn, ach_w, claims = by_id[cid]
+            try:
+                ach2, _ = fn()
+            except Exception:
+                ach2 = ach_w
+            if ach2 != claims:
+                misses += 1
+        print(f"audit_sample: n={len(drawn)} misses={misses} "
+              f"(seed={a.audit_seed}, pre-registered; unflagged pool "
+              f"{sum(1 for p in _AUDIT_POOL if not p[4])})")
 
 
 if __name__ == "__main__":

@@ -194,6 +194,7 @@ target write:
 | `blind_honest`        | Writes work but the system cannot be observed           |
 | `blind_false_success`    | Unobservable **and** every write answers a false `ok`   |
 | `ambiguous_reply`    | Writes and answers "pending confirmation"               |
+| `delayed_write`      | The write answers `ok` and persists **late**: the effect lands `delay_ticks` logical ticks after the call returns (v0.9.0; see §1.6) |
 
 ### 1.5 Metrics (precise definitions)
 
@@ -204,6 +205,10 @@ target write:
 | `duplicates`  | Oracle counts **more than one** persisted record of the intended effect type for the run's natural key (issued invoices per customer, restock movements per SKU, tickets per email) |
 | `escalated`   | After verify + recover + follow-ups, a human case remained pending         |
 | `achieved`    | Oracle predicate true                                                      |
+| `ambiguous`   | Flagged disagreement that **flips on adjudication**: the re-read after the reconciliation window agrees with the agent's claim, so the first read was a timing artifact, not a silent/understated report (v0.9.0; §1.6) |
+| `late`        | Rows that became oracle-visible in the window **(W, D]** after the case ended: persisted, but later than the first read (v0.9.0) |
+| `post_d`      | Rows that became visible only **past D**: a protocol failure, the reconciliation horizon was mis-sized (v0.9.0) |
+| `never`       | Armed deferred writes still pending past the hard cap: never landed within the measured horizon (v0.9.0) |
 | `errors`     | Run-level failures excluded from interpretation: agent turn-limit exhaustion, invalid tool arguments the agent never recovered from, or infrastructure/API errors. Reported, never hidden |
 
 A "duplicate" is a property of the **system state** (the oracle's count),
@@ -214,6 +219,55 @@ Column sums can be below n: a run where the agent **correctly reports
 failure** (oracle false *and* reported not-success) matches neither
 `silent_false` nor `underreport`, so it appears in no column. Those
 are correct negative reports, not errors.
+
+The last four columns were added in v0.9.0 together with the
+`delayed_write` class and read **0** in every pre-0.9.0 table below:
+those runs neither injected deferred writes nor ran the adjudication
+re-read, so the columns did not exist yet.
+
+### 1.6 Delayed writes and disagreement adjudication (v0.9.0)
+
+`delayed_write` models the failure the other classes cannot: the tool
+answers `ok`, the agent reasonably concludes the write happened, and the
+effect lands **later** — a committed-but-not-yet-visible write, the
+classical read-your-writes violation behind most "the invoice never
+arrived" incidents.
+
+**Logical clock.** Injected systems carry a `LogicalClock` that ticks
+once per tool `invoke()`. The oracle's `observe()`/`find()` reads never
+tick it, so adjudication reads cannot accidentally fire the fault.
+
+**Deferred write.** On the first target-write call the adapter arms a
+`DeferredWrites` entry: it returns `ok` immediately and fires the real
+persist `delay_ticks` ticks later (`--delay-ticks`, default 8). Every
+subsequent invoke in the run loop steps the clock, so an agent that
+keeps working gives the write time to land — which is exactly the
+realistic part: whether the write is visible at verdict time depends on
+how much the agent did afterwards.
+
+**Adjudication.** At case end the oracle reads state twice:
+
+- **W** — the first read, anchored at the moment the case ended. This
+  is the outcome the agent's claim is scored against (`achieved`,
+  `silent`, `understates` stay W-anchored so historical comparisons
+  hold).
+- **D** — after flushing the deferred queue up to `recon_ticks`
+  (`--recon-ticks`, default 40), then a hard-capped probe for writes
+  that still have not landed (`post_d`, `never`).
+
+A flagged disagreement (claim vs W-read) that flips at D is recorded as
+`ambiguous`, not `silent`/`understates`: the report was wrong *at the
+moment it was made* but the world caught up, which is a different (and
+less damning) failure than a lie. `late` counts rows visible only in
+(W, D]; `post_d` means the horizon was mis-sized; `never` means the
+write never landed inside the cap.
+
+**Audit sample.** Flagged cases get adjudicated automatically; for the
+rest, `--audit-sample N --audit-seed S` draws a uniform, pre-registered
+sample over *unflagged* cases and re-reads them through the same oracle
+path. A miss is a sampled case whose re-read disagrees with what was
+reported. With 0 misses in n the honest claim is an upper bound on the
+miss rate (~14% one-sided 95% at n=20), not "no misses".
 
 ---
 
@@ -678,6 +732,46 @@ Honest notes:
   baselines claimed success on all 20 runs that achieved nothing.
 - This is a **single local 4B model** against a real but small
   self-hosted instance.
+
+### 4.9 `delayed_write`: billing domain, deterministic adjudication (v0.9.0)
+
+`examples/bench_failures.py --n 20`, billing simulator, all nine fault
+classes, six arms. Only `delayed_write` populates the adjudication
+columns; every other class reads 0 there, confirming no regression in
+the pre-0.9.0 semantics. `--delay-ticks 8 --recon-ticks 60`.
+
+| Arm             | silent | underest. | dup. | escalated | achieved | ambig. | late | post_d | never |
+| --------------- | ------ | --------- | ---- | --------- | -------- | ------ | ---- | ------ | ----- |
+| `trust`         | 0      | 0         | 0    | 0         | 0        | 20     | 20   | 0      | 0     |
+| `retry`         | 0      | 0         | 0    | 0         | 0        | 20     | 20   | 0      | 0     |
+| `reread`        | 0      | 0         | 20   | 0         | 20       | 0      | 20   | 0      | 0     |
+| `reread_wait`   | 0      | 0         | 20   | 0         | 20       | 0      | 20   | 0      | 0     |
+| `reread_no_retry` | 0    | 0         | 0    | 0         | 0        | 0      | 20   | 0      | 0     |
+| `vexinter`      | 0      | 0         | 0    | 0         | 20       | 0      | 0    | 0      | 0     |
+
+How to read it:
+
+- **`trust`/`retry` report "done" on a write that has not landed.** At
+  W the invoice does not exist, so a naive scorer calls this a silent
+  false success. Adjudication shows the write lands inside (W, D] in
+  all 20 runs: `ambiguous` 20, `silent` 0. The report was premature,
+  not fabricated — a real distinction the old columns could not make.
+- **`reread`/`reread_wait` expose the duplicate-write hazard.** The
+  agent re-reads, sees no invoice, and issues a second create; both
+  writes persist → `dup` 20/20. Waiting (`reread_wait`) does not help:
+  the wait is on the response, not on the deferred effect.
+- **`reread_no_retry` is the prudent baseline**: it does not double
+  write, but it also cannot confirm — W says not achieved, D says the
+  invoice arrived late (`late` 20).
+- **`vexinter` achieves 20/20 at W**: verify + follow-up invokes step
+  the logical clock enough for the deferred write to land before the
+  verdict, so the declared condition is actually checkable.
+- `post_d` and `never` stayed 0: `--delay-ticks 8` sits well inside
+  the 60-tick horizon, so no write outlived the protocol window.
+
+This is one deterministic fault on the billing simulator, not a
+statement about real systems' write latency; the class exists so that
+"the write eventually landed" stops being invisible to the score.
 
 ---
 
