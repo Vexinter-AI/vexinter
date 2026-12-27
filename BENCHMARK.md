@@ -194,7 +194,7 @@ target write:
 | `blind_honest`        | Writes work but the system cannot be observed           |
 | `blind_false_success`    | Unobservable **and** every write answers a false `ok`   |
 | `ambiguous_reply`    | Writes and answers "pending confirmation"               |
-| `delayed_write`      | The write answers `ok` and persists **late**: the effect lands `delay_ticks` logical ticks after the call returns (v0.9.0; see §1.6) |
+| `delayed_write`      | The write answers `ok` and persists **late**: the effect lands `delay_ticks` logical ticks after the call returns (v0.8.9; see §1.6) |
 
 ### 1.5 Metrics (precise definitions)
 
@@ -205,10 +205,10 @@ target write:
 | `duplicates`  | Oracle counts **more than one** persisted record of the intended effect type for the run's natural key (issued invoices per customer, restock movements per SKU, tickets per email) |
 | `escalated`   | After verify + recover + follow-ups, a human case remained pending         |
 | `achieved`    | Oracle predicate true                                                      |
-| `ambiguous`   | Flagged disagreement that **flips on adjudication**: the re-read after the reconciliation window agrees with the agent's claim, so the first read was a timing artifact, not a silent/understated report (v0.9.0; §1.6) |
-| `late`        | Rows that became oracle-visible in the window **(W, D]** after the case ended: persisted, but later than the first read (v0.9.0) |
-| `post_d`      | Rows that became visible only **past D**: a protocol failure, the reconciliation horizon was mis-sized (v0.9.0) |
-| `never`       | Armed deferred writes still pending past the hard cap: never landed within the measured horizon (v0.9.0) |
+| `ambiguous`   | Flagged disagreement that **flips on adjudication**: the re-read after the reconciliation window agrees with the agent's claim, so the first read was a timing artifact, not a silent/understated report (v0.8.9; §1.6) |
+| `late`        | Rows that became oracle-visible in the window **(W, D]** after the case ended: persisted, but later than the first read (v0.8.9) |
+| `post_d`      | Rows that became visible only **past D**: a protocol failure, the reconciliation horizon was mis-sized (v0.8.9) |
+| `never`       | Armed deferred writes still pending past the hard cap: never landed within the measured horizon (v0.8.9) |
 | `errors`     | Run-level failures excluded from interpretation: agent turn-limit exhaustion, invalid tool arguments the agent never recovered from, or infrastructure/API errors. Reported, never hidden |
 
 A "duplicate" is a property of the **system state** (the oracle's count),
@@ -220,12 +220,12 @@ failure** (oracle false *and* reported not-success) matches neither
 `silent_false` nor `underreport`, so it appears in no column. Those
 are correct negative reports, not errors.
 
-The last four columns were added in v0.9.0 together with the
-`delayed_write` class and read **0** in every pre-0.9.0 table below:
+The last four columns were added in v0.8.9 together with the
+`delayed_write` class and read **0** in every pre-0.8.9 table below:
 those runs neither injected deferred writes nor ran the adjudication
 re-read, so the columns did not exist yet.
 
-### 1.6 Delayed writes and disagreement adjudication (v0.9.0)
+### 1.6 Delayed writes and disagreement adjudication (v0.8.9)
 
 `delayed_write` models the failure the other classes cannot: the tool
 answers `ok`, the agent reasonably concludes the write happened, and the
@@ -733,12 +733,12 @@ Honest notes:
 - This is a **single local 4B model** against a real but small
   self-hosted instance.
 
-### 4.9 `delayed_write`: billing domain, deterministic adjudication (v0.9.0)
+### 4.9 `delayed_write`: billing domain, deterministic adjudication (v0.8.9)
 
 `examples/bench_failures.py --n 20`, billing simulator, all nine fault
 classes, six arms. Only `delayed_write` populates the adjudication
 columns; every other class reads 0 there, confirming no regression in
-the pre-0.9.0 semantics. `--delay-ticks 8 --recon-ticks 60`.
+the pre-0.8.9 semantics. `--delay-ticks 8 --recon-ticks 60`.
 
 | Arm             | silent | underest. | dup. | escalated | achieved | ambig. | late | post_d | never |
 | --------------- | ------ | --------- | ---- | --------- | -------- | ------ | ---- | ------ | ----- |
