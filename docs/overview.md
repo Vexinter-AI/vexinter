@@ -196,7 +196,7 @@ for the community license text.
 
 ## Versioning
 
-The current release line is **0.7.x**: until 1.0, minor releases can
+The current release line is **0.8.x**: until 1.0, minor releases can
 include breaking changes, so pin your version and read the changelog
 before upgrading. The changelog is the GitHub Releases page of the
 repository.
