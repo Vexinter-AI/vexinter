@@ -276,21 +276,29 @@ class ConditionTemplateService:
 
     # -- task resolution ----------------------------------------------
     def resolve_condition(self, agent, condition: dict | None,
-                          template_ref, input: dict | None = None
+                          template_ref, input: dict | None = None,
+                          tenant_policy: dict | None = None
                           ) -> tuple[dict | None, dict]:
         """Resolves the concrete condition a task will be verified
         against, plus its provenance.
 
+        ``tenant_policy`` is the tenant's ``condition_policy`` settings
+        dict (see TenantService.set_condition_policy); its rules only
+        tighten the agent's own policy, never loosen it.
+
         Returns ``(condition, provenance)`` where provenance is
         ``{"source": "template", "template_id": ..., "template_status":
-        ...}`` for template references and ``{"source": "freeform"}``
-        otherwise. See :meth:`effective_condition` for the policy rules.
+        ..., "author": ...}`` for template references and
+        ``{"source": "freeform", "author": ...}`` otherwise. See
+        :meth:`effective_condition` for the policy rules.
         """
-        cond, prov = self._resolve(agent, condition, template_ref, input)
+        cond, prov = self._resolve(agent, condition, template_ref, input,
+                                   tenant_policy)
         return cond, prov
 
     def effective_condition(self, agent, condition: dict | None,
-                            template_ref, input: dict | None = None
+                            template_ref, input: dict | None = None,
+                            tenant_policy: dict | None = None
                             ) -> dict | None:
         """Resolves the concrete condition a task will be verified against.
 
@@ -308,10 +316,41 @@ class ConditionTemplateService:
         schema, or when VEXINTER_CONDITIONS_TEMPLATES_ONLY rejects
         free-form conditions deployment-wide.
         """
-        return self._resolve(agent, condition, template_ref, input)[0]
+        return self._resolve(agent, condition, template_ref, input,
+                             tenant_policy)[0]
+
+    @staticmethod
+    def _policy_flags(agent, tenant_policy: dict | None) -> dict:
+        """Effective condition policy for a caller: the agent's own
+        flags OR-ed with the tenant's ``condition_policy`` (monotone
+        tightening — a tenant can require more, never less)."""
+        tp = tenant_policy or {}
+        agent_allowed = (getattr(agent, "allowed_condition_templates",
+                                 None) if agent is not None else None)
+        tenant_allowed = tp.get("allowed_condition_templates")
+        if tenant_allowed is not None:
+            tenant_allowed = set(tenant_allowed)
+            agent_allowed = (set(agent_allowed)
+                             if agent_allowed is not None
+                             else set(tenant_allowed))
+            if agent_allowed is not None:
+                agent_allowed &= tenant_allowed
+        return {
+            "templates_only": bool(
+                tp.get("condition_templates_only"))
+            or bool(getattr(agent, "condition_templates_only", False)),
+            "approved_only": bool(
+                tp.get("require_approved_templates"))
+            or bool(getattr(agent, "require_approved_templates", False)),
+            "allowed": agent_allowed,
+        }
 
     def _resolve(self, agent, condition: dict | None,
-                 template_ref, input: dict | None) -> tuple[dict | None, dict]:
+                 template_ref, input: dict | None,
+                 tenant_policy: dict | None = None
+                 ) -> tuple[dict | None, dict]:
+        author = getattr(agent, "agent_id", None) or "operator"
+        flags = self._policy_flags(agent, tenant_policy)
         if condition is not None and template_ref is not None:
             raise ConditionTemplateError(
                 "provide either 'condition' or 'condition_template', "
@@ -326,17 +365,16 @@ class ConditionTemplateService:
             if entry is None:
                 raise ConditionTemplateError(
                     f"unknown condition template: {tid}")
-            if agent is not None:
-                allowed = getattr(agent, "allowed_condition_templates", None)
-                if allowed is not None and tid not in allowed:
-                    raise ConditionTemplateError(
-                        f"agent '{agent.agent_id}' may not use condition "
-                        f"template '{tid}'")
+            allowed = flags["allowed"]
+            if allowed is not None and tid not in allowed:
+                who = (getattr(agent, "agent_id", None)
+                       or "caller")
+                raise ConditionTemplateError(
+                    f"{who} may not use condition template '{tid}'")
             status = entry.get("status", "approved")
-            agent_strict = bool(getattr(
-                agent, "require_approved_templates", False))
             if (status != "approved"
-                    and (agent_strict or not _allow_draft_templates())):
+                    and (flags["approved_only"]
+                         or not _allow_draft_templates())):
                 raise ConditionTemplateError(
                     f"condition template '{tid}' is '{status}': only "
                     "operator-approved templates may be referenced")
@@ -352,18 +390,17 @@ class ConditionTemplateService:
                         f"schema: {e.message}")
             return entry["condition"], {
                 "source": "template", "template_id": tid,
-                "template_status": status}
+                "template_status": status, "author": author}
 
-        # Free-form path: deployment flag first, then per-agent policy.
+        # Free-form path: deployment flag first, then caller policies.
         if condition is not None and _templates_only():
             raise ConditionTemplateError(
                 "VEXINTER_CONDITIONS_TEMPLATES_ONLY is set: tasks must "
                 "reference a registered condition_template")
-        if agent is not None and (
-                getattr(agent, "condition_templates_only", False)
-                or getattr(agent, "allowed_condition_templates", None)
-                is not None):
+        if condition is not None and (
+                flags["templates_only"] or flags["allowed"] is not None):
+            who = getattr(agent, "agent_id", None) or "caller"
             raise ConditionTemplateError(
-                f"agent '{agent.agent_id}' must create tasks with a "
-                "registered condition_template, not a free-form condition")
-        return condition, {"source": "freeform"}
+                f"{who} must create tasks with a registered "
+                "condition_template, not a free-form condition")
+        return condition, {"source": "freeform", "author": author}

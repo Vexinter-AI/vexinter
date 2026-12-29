@@ -114,6 +114,7 @@ class Task:
                      "condition_source": run.condition_source,
                      "condition_template_status":
                          run.condition_template_status,
+                     "condition_author": provenance.get("author"),
                      "input": run.input, "instance_id": run.instance_id,
                      "credential_id": run.credential_id,
                      "budget": run.budget.model_dump() if run.budget else None}),

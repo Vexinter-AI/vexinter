@@ -246,6 +246,52 @@ class TenantService:
         self._save_tenant(tenant)
         return True
 
+    # === Condition governance policy ===
+
+    def set_condition_policy(
+            self, tenant_id: str, *,
+            condition_templates_only: bool | None = None,
+            require_approved_templates: bool | None = None,
+            allowed_condition_templates: list[str] | None = None,
+            ) -> Tenant | None:
+        """Sets the tenant-level condition audit policy, stored under
+        ``settings["condition_policy"]``. Semantics are monotone
+        tightening: at task creation the effective rule is the agent's
+        policy OR the tenant's, so a tenant can force stricter
+        verification but never loosen what the agent already requires.
+
+        - ``condition_templates_only``: every task of the tenant's
+          agents must reference a registered template.
+        - ``require_approved_templates``: only templates with status
+          ``approved`` may be referenced (drafts rejected).
+        - ``allowed_condition_templates``: whitelist of template ids;
+          combined with the agent's own list by intersection."""
+        tenant = self._tenants.get(tenant_id)
+        if not tenant:
+            return None
+        policy = dict(tenant.settings.get("condition_policy") or {})
+        if condition_templates_only is not None:
+            policy["condition_templates_only"] = bool(
+                condition_templates_only)
+        if require_approved_templates is not None:
+            policy["require_approved_templates"] = bool(
+                require_approved_templates)
+        if allowed_condition_templates is not None:
+            policy["allowed_condition_templates"] = sorted(
+                set(allowed_condition_templates))
+        tenant.settings["condition_policy"] = policy
+        tenant.updated_at = datetime.now(UTC)
+        self._log_tenant_event(
+            "condition_policy_updated", tenant_id, policy)
+        self._save_tenant(tenant)
+        return tenant
+
+    def condition_policy(self, tenant_id: str) -> dict:
+        tenant = self._tenants.get(tenant_id)
+        if tenant is None:
+            return {}
+        return dict(tenant.settings.get("condition_policy") or {})
+
     # === Member management (RBAC) ===
 
     def add_member(

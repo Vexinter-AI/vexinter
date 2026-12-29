@@ -172,6 +172,92 @@ def test_require_approved_templates_persists_across_rebuild():
     assert rebuilt.identity("a").require_approved_templates is True
 
 
+# === tenant-level policy =================================================
+
+
+def test_tenant_templates_only_rejects_freeform():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND)
+    agent = type("A", (), {"agent_id": "a"})()
+    with pytest.raises(ConditionTemplateError, match="condition_template"):
+        vex.condition_templates.resolve_condition(
+            agent, FREE_FORM, None,
+            tenant_policy={"condition_templates_only": True})
+
+
+def test_tenant_require_approved_rejects_draft():
+    vex = _vex()
+    vex.condition_templates.register("d1", TEMPLATE_COND, status="draft")
+    agent = type("A", (), {"agent_id": "a"})()
+    with pytest.raises(ConditionTemplateError, match="draft"):
+        vex.condition_templates.resolve_condition(
+            agent, None, "d1",
+            tenant_policy={"require_approved_templates": True})
+
+
+def test_tenant_allowed_templates_whitelist():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND)
+    vex.condition_templates.register("t2", TEMPLATE_COND)
+    agent = type("A", (), {"agent_id": "a"})()
+    with pytest.raises(ConditionTemplateError, match="may not use"):
+        vex.condition_templates.resolve_condition(
+            agent, None, "t2",
+            tenant_policy={"allowed_condition_templates": ["t1"]})
+    cond, _ = vex.condition_templates.resolve_condition(
+        agent, None, "t1",
+        tenant_policy={"allowed_condition_templates": ["t1"]})
+    assert cond == TEMPLATE_COND
+
+
+def test_tenant_policy_intersects_with_agent_whitelist():
+    vex = _vex()
+    vex.condition_templates.register("t1", TEMPLATE_COND)
+    vex.condition_templates.register("t2", TEMPLATE_COND)
+    vex.identity.enroll_agent("a", allowed_tools=set(),
+                              allowed_condition_templates={"t1", "t2"})
+    agent = vex.identity.identity("a")
+    # agent allows both, tenant narrows to t1 only
+    with pytest.raises(ConditionTemplateError, match="may not use"):
+        vex.condition_templates.resolve_condition(
+            agent, None, "t2",
+            tenant_policy={"allowed_condition_templates": ["t1"]})
+
+
+def test_tenant_policy_never_loosens_agent_policy():
+    """A tenant cannot relax an agent that already requires templates."""
+    vex = _vex()
+    vex.identity.enroll_agent("a", allowed_tools=set(),
+                              condition_templates_only=True)
+    agent = vex.identity.identity("a")
+    with pytest.raises(ConditionTemplateError):
+        vex.condition_templates.resolve_condition(
+            agent, FREE_FORM, None,
+            tenant_policy={"condition_templates_only": False})
+
+
+def test_tenant_condition_policy_persists_in_settings():
+    from vexinter.core.multitenancy import TenantService
+    svc = TenantService()
+    t = svc.create_tenant("acme")
+    svc.assign_agent(t.tenant_id, "agent-1")
+    svc.set_condition_policy(
+        t.tenant_id, condition_templates_only=True,
+        require_approved_templates=True,
+        allowed_condition_templates=["t1", "t2"])
+    assert svc.condition_policy(t.tenant_id) == {
+        "condition_templates_only": True,
+        "require_approved_templates": True,
+        "allowed_condition_templates": ["t1", "t2"]}
+    # partial update keeps the other fields
+    svc.set_condition_policy(t.tenant_id,
+                             require_approved_templates=False)
+    policy = svc.condition_policy(t.tenant_id)
+    assert policy["condition_templates_only"] is True
+    assert policy["require_approved_templates"] is False
+    assert policy["allowed_condition_templates"] == ["t1", "t2"]
+
+
 # === provenance ==========================================================
 
 
@@ -182,14 +268,14 @@ def test_resolve_condition_reports_template_provenance():
     _, prov = vex.condition_templates.resolve_condition(
         None, None, "t1", input={"email": "a@b.c"})
     assert prov == {"source": "template", "template_id": "t1",
-                    "template_status": "approved"}
+                    "template_status": "approved", "author": "operator"}
 
 
 def test_resolve_condition_reports_freeform_provenance():
     vex = _vex()
     _, prov = vex.condition_templates.resolve_condition(
         None, FREE_FORM, None)
-    assert prov == {"source": "freeform"}
+    assert prov == {"source": "freeform", "author": "operator"}
 
 
 # === sensitive-operation policy at verdict time ==========================

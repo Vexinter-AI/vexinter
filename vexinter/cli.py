@@ -138,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
               "\n"
               "commands:\n"
               "  doctor [--offline] [-q]   pre-deploy environment checks\n"
+              "  conditions lint             mutation-test conditions\n"
+              "                              against a recorded corpus\n"
               "  license install <doc>     install an offline license doc\n"
               "  license issue <req>       self-issue a v3 BYOK document\n"
               "  server                      run the FastAPI service (uvicorn)\n"
@@ -147,6 +149,14 @@ def main(argv: list[str] | None = None) -> int:
         from vexinter.doctor import main as doctor_main
 
         return doctor_main(args[1:])
+    if args[0] == "conditions":
+        if len(args) > 1 and args[1] == "lint":
+            from vexinter.conditionlint import main as lint_main
+
+            return lint_main(args[2:])
+        print("usage: vexinter conditions lint --corpus PATH "
+              "--templates PATH [options]", file=sys.stderr)
+        return 2
     if args[0] == "license":
         return _license_main(args[1:])
     if args[0] == "server":

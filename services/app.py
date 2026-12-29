@@ -235,6 +235,14 @@ class TenantAgentBody(BaseModel):
     agent_id: str = Field(min_length=1, max_length=200)
 
 
+class TenantConditionPolicyBody(BaseModel):
+    # Tenant-level condition audit policy; each field is optional and
+    # only tightens what agents already require (monotone).
+    condition_templates_only: bool | None = None
+    require_approved_templates: bool | None = None
+    allowed_condition_templates: list[str] | None = None
+
+
 class CollaboratorBody(BaseModel):
     agent: str
 
@@ -1202,11 +1210,14 @@ def make_app(
             agent_ident = rt.identity.identity(agent)
         except Exception:  # noqa: BLE001 - unenrolled/dev caller: no policy
             agent_ident = None
+        tenant = tenant_svc.tenant_of_agent(agent)
+        tenant_policy = (tenant.settings.get("condition_policy")
+                         if tenant is not None else None)
         try:
             resolved, provenance = (
                 rt.condition_templates.resolve_condition(
                     agent_ident, b.condition, b.condition_template,
-                    input=b.input))
+                    input=b.input, tenant_policy=tenant_policy))
             b.condition = resolved
         except ConditionTemplateError as e:
             raise HTTPException(403, str(e))
@@ -1353,6 +1364,7 @@ def make_app(
                     "condition_source": run.condition_source,
                     "condition_template_status":
                         run.condition_template_status,
+                    "condition_author": provenance.get("author"),
                     "input": run.input,
                     "instance_id": run.instance_id,
                     "credential_id": run.credential_id,
@@ -2780,6 +2792,28 @@ def make_app(
         if not tenant_svc.unassign_agent(tenant_id, agent_id):
             raise HTTPException(404, "binding not found")
         return {"tenant_id": tenant_id, "agent_id": agent_id}
+
+    @app.put("/v1/admin/tenants/{tenant_id}/condition-policy",
+             dependencies=[Depends(require_admin)])
+    def set_tenant_condition_policy(tenant_id: str,
+                                    b: TenantConditionPolicyBody):
+        t = tenant_svc.set_condition_policy(
+            tenant_id,
+            condition_templates_only=b.condition_templates_only,
+            require_approved_templates=b.require_approved_templates,
+            allowed_condition_templates=b.allowed_condition_templates)
+        if t is None:
+            raise HTTPException(404, "tenant not found")
+        return {"tenant_id": tenant_id,
+                "condition_policy": tenant_svc.condition_policy(tenant_id)}
+
+    @app.get("/v1/admin/tenants/{tenant_id}/condition-policy",
+             dependencies=[Depends(require_admin)])
+    def get_tenant_condition_policy(tenant_id: str):
+        if tenant_svc.get_tenant(tenant_id) is None:
+            raise HTTPException(404, "tenant not found")
+        return {"tenant_id": tenant_id,
+                "condition_policy": tenant_svc.condition_policy(tenant_id)}
 
     @app.post("/v1/identity/instances", dependencies=[Depends(require_admin)])
     def spawn(b: InstanceBody):

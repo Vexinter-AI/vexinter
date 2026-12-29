@@ -369,3 +369,63 @@ def test_mutation_lint_coverage_hole_warn_bar_scales_with_class():
 
     import json
     json.dumps(strict)  # report must be CI-serializable
+
+
+# === CLI: vexinter conditions lint =======================================
+
+
+def _write_corpus(tmp_path, runs):
+    import json
+    p = tmp_path / "corpus.jsonl"
+    with open(p, "w") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in runs)
+    return p
+
+
+def _write_templates(tmp_path, name, payload):
+    import json
+    p = tmp_path / name
+    p.write_text(json.dumps(payload))
+    return p
+
+
+def test_conditionlint_cli_ok_and_coverage_hole(tmp_path, capsys):
+    from vexinter.conditionlint import main as lint_main
+    cond, corpus = _lint_corpus()
+    cpath = _write_corpus(tmp_path, corpus)
+    good = _write_templates(tmp_path, "good.json",
+                            {"good": {"condition": cond}})
+    # good template: every known-bad run is caught -> status ok
+    assert lint_main(["--corpus", str(cpath),
+                      "--templates", str(good),
+                      "--show-min", "3"]) == 0
+
+    blind = {"op": "exists", "system": "unrelated",
+             "query": {"type": "zzz"}}
+    bad = _write_templates(tmp_path, "bad.json",
+                           {"blind": {"condition": blind}})
+    # the blind template never sees the faults -> silent passes
+    corpus_holes = [
+        {"observations": {snapshot_key("unrelated",
+                                       {"type": "zzz"}): {"id": "x"}},
+         "fault_class": "missing_customer"}
+        for _ in range(3)]
+    cpath2 = _write_corpus(tmp_path, corpus_holes)
+    assert lint_main(["--corpus", str(cpath2),
+                      "--templates", str(bad),
+                      "--show-min", "3",
+                      "--operation-class", "effectful_irreversible"]) == 1
+    # --no-fail keeps CI green while still printing the report
+    assert lint_main(["--corpus", str(cpath2),
+                      "--templates", str(bad),
+                      "--show-min", "3",
+                      "--operation-class", "effectful_irreversible",
+                      "--no-fail"]) == 0
+
+
+def test_conditionlint_cli_rejects_bad_inputs(tmp_path):
+    from vexinter.conditionlint import main as lint_main
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert lint_main(["--corpus", str(empty),
+                      "--templates", str(empty)]) == 2

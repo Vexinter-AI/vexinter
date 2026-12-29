@@ -1031,6 +1031,28 @@ class — one silent pass warns on `effectful_irreversible`, five are
 required on `read`. Wire it into CI over your benchmark corpus to catch
 a template that passes its own tests but misses a fault class.
 
+For CI there is a ready-made command that runs the same report over a
+corpus directory and a templates manifest, exiting non-zero on
+coverage holes:
+
+```bash
+vexinter conditions lint \
+    --corpus bench-results/condition-corpus/ \
+    --templates conditions/templates.json \
+    --operation-class effectful_irreversible
+```
+
+`--corpus` accepts `.jsonl` (one recorded run per line) or `.json`
+files/dirs; each run carries `observations` keyed by
+`snapshot_key(system, query)`, an optional `fault_class` marking
+known-bad runs, and optional `input`/`steps` eval context.
+`--templates` accepts a manifest (`{"templates": [...]}`,
+`{"id": spec}` or a list of `{"template_id", "condition",
+"operation_class"?}`) or a directory of `.json` files. `--format json`
+emits the raw reports; `--no-fail` prints them without failing the
+build; `insufficient_evidence` never fails (it means the corpus is too
+small to judge).
+
 ### Template lifecycle and governance
 
 Templates carry a lifecycle `status` plus authorship metadata, all
@@ -1069,6 +1091,14 @@ Quality gates on top of warn-only lint:
   draft templates for that agent even when the deployment allows drafts
   globally (`VEXINTER_ALLOW_DRAFT_TEMPLATES=1`, a dev escape hatch that
   is off by default).
+- Per-tenant policy via
+  `PUT /v1/admin/tenants/{id}/condition-policy` with
+  `condition_templates_only`, `require_approved_templates` and
+  `allowed_condition_templates`. Tenant rules only **tighten** what
+  agents already require (the effective policy is the agent's OR the
+  tenant's; whitelists intersect), so a tenant can force stricter
+  verification but never loosen it. `GET` on the same path reads the
+  current policy.
 
 And the verdict-side enforcement for sensitive work: when
 `VEXINTER_SENSITIVE_OPS_REQUIRE_APPROVED=1`, any task that invoked a
