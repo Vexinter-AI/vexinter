@@ -102,6 +102,12 @@ class TaskBody(BaseModel):
     # Idempotent creation: a client retrying after a network cut reuses
     # the same key and gets the SAME task back, no double quota.
     idempotency_key: str | None = Field(default=None, max_length=200)
+    # Delegation: when this task executes a delegated sub-task, its id.
+    # The sub-task's inherited condition policy is enforced on top of
+    # the caller's own (monotone: a delegated task can tighten, never
+    # loosen, what its ancestors required) and the delegation chain is
+    # recorded in TASK_CREATED.
+    subtask_id: str | None = Field(default=None, max_length=200)
     # FinOps: per-task budget and execution limits. max_steps/deadline_s
     # override the conservative service defaults (VEXINTER_MAX_STEPS,
     # VEXINTER_TASK_DEADLINE_S) explicitly per task.
@@ -179,6 +185,11 @@ class EnrollBody(BaseModel):
     # When True the agent may only reference templates whose status is
     # "approved"; draft templates are rejected for it.
     require_approved_templates: bool = False
+    # Delegation governance: False forbids the agent from creating
+    # sub-tasks; delegate_allowlist (when set) restricts which agent_ids
+    # it may delegate to.
+    can_delegate: bool = True
+    delegate_allowlist: list[str] | None = None
 
 
 class InstanceBody(BaseModel):
@@ -295,7 +306,8 @@ class MemorySearchBody(BaseModel):
 class SubTaskDelegateBody(BaseModel):
     agent_id: str
     objective: str
-    condition: dict
+    condition: dict | None = None
+    condition_template: str | None = None
     input: dict | None = None
 
 
@@ -1048,6 +1060,11 @@ def make_app(
                           else None),
                       condition_template_status=(
                           p.get("condition_template_status")),
+                      delegated_from_subtask=p.get(
+                          "delegated_from_subtask"),
+                      delegation_chain=p.get("delegation_chain") or [],
+                      condition_policy_inherited=
+                          p.get("condition_policy_inherited") or {},
                       instance_id=p.get("instance_id"),
                       credential_id=p.get("credential_id"))
             rt.runs[run.task_id] = run
@@ -1203,6 +1220,18 @@ def make_app(
         if agent is None:
             raise HTTPException(400, "agent or credential required")
 
+        # Delegated execution: when the task claims a sub-task, only the
+        # delegatee agent may run it, and the ancestors' condition policy
+        # is enforced on top of the caller's own (monotone tightening).
+        delegated_sub = None
+        if b.subtask_id:
+            delegated_sub = rt.subtasks.get_subtask(b.subtask_id)
+            if delegated_sub is None:
+                raise HTTPException(404, "subtask not found")
+            if agent != delegated_sub.agent_id:
+                raise HTTPException(
+                    403, "subtask belongs to another agent")
+
         # Resolve the verification condition: agents enrolled with a
         # condition-template policy must reference an operator-registered
         # template instead of authoring free-form DSL.
@@ -1213,11 +1242,14 @@ def make_app(
         tenant = tenant_svc.tenant_of_agent(agent)
         tenant_policy = (tenant.settings.get("condition_policy")
                          if tenant is not None else None)
+        inherited_policy = (delegated_sub.inherited_policy
+                            if delegated_sub is not None else None)
         try:
             resolved, provenance = (
                 rt.condition_templates.resolve_condition(
                     agent_ident, b.condition, b.condition_template,
-                    input=b.input, tenant_policy=tenant_policy))
+                    input=b.input, tenant_policy=tenant_policy,
+                    inherited_policy=inherited_policy))
             b.condition = resolved
         except ConditionTemplateError as e:
             raise HTTPException(403, str(e))
@@ -1232,9 +1264,11 @@ def make_app(
         # Serialized so two concurrent retries of the same
         # idempotency_key cannot both pass the dedup check.
         with task_create_lock:
-            return _create_task(b, _p, agent, provenance)
+            return _create_task(b, _p, agent, provenance,
+                                subtask=delegated_sub)
 
-    def _create_task(b: TaskBody, _p, agent: str, provenance: dict):
+    def _create_task(b: TaskBody, _p, agent: str, provenance: dict,
+                     subtask=None):
         subscriber_email, subscriber_plan = _resolve_subscriber(_p)
 
         # Idempotent creation: a client retrying after a network cut
@@ -1337,6 +1371,26 @@ def make_app(
             cycle_threshold=b.cycle_threshold,
             no_progress_window=b.no_progress_window,
         )
+        # Effective policy now governing this task (agent + tenant +
+        # whatever the delegation ancestors imposed); stored so a later
+        # delegation FROM this task inherits it monotonically.
+        try:
+            _ident = rt.identity.identity(agent)
+        except Exception:  # noqa: BLE001
+            _ident = None
+        _tenant = tenant_svc.tenant_of_agent(agent)
+        condition_policy_inherited = rt.condition_templates.policy_dict(
+            _ident,
+            _tenant.settings.get("condition_policy")
+            if _tenant is not None else None,
+            (subtask.inherited_policy
+             if subtask is not None else None))
+        delegation_chain = []
+        if subtask is not None:
+            delegation_chain = list(subtask.delegation_chain) + [{
+                "ref": subtask.id, "kind": "subtask",
+                "agent_id": subtask.agent_id,
+                "objective": subtask.objective}]
         run = TaskRun(
             task_id=new_id("task"),
             execution_id=new_id("exec"),
@@ -1347,6 +1401,10 @@ def make_app(
             condition_source=provenance.get("source", ""),
             condition_template_id=provenance.get("template_id"),
             condition_template_status=provenance.get("template_status"),
+            delegated_from_subtask=(subtask.id if subtask is not None
+                                    else None),
+            delegation_chain=delegation_chain,
+            condition_policy_inherited=condition_policy_inherited,
             instance_id=_p.instance_id if _p else None,
             credential_id=_p.credential_id if _p else None,
             budget=budget,
@@ -1365,6 +1423,10 @@ def make_app(
                     "condition_template_status":
                         run.condition_template_status,
                     "condition_author": provenance.get("author"),
+                    "delegated_from_subtask": run.delegated_from_subtask,
+                    "delegation_chain": run.delegation_chain,
+                    "condition_policy_inherited":
+                        run.condition_policy_inherited,
                     "input": run.input,
                     "instance_id": run.instance_id,
                     "credential_id": run.credential_id,
@@ -1433,6 +1495,8 @@ def make_app(
                 stream=run.stream,
             )
         rt.runs[run.task_id] = run
+        if subtask is not None:
+            rt.subtasks.start_subtask(subtask.id, run.execution_id)
         resp: dict[str, Any] = {"task_id": run.task_id,
                                 "execution_id": run.execution_id}
         if warnings:
@@ -2370,16 +2434,87 @@ def make_app(
         parent_exec = (run.execution_id if run is not None
                        else (parent_sub.execution_id
                              or parent_sub.parent_execution_id))
+
+        # Delegation governance I: the delegating agent's own policy.
+        try:
+            delegator = rt.identity.identity(parent_agent)
+        except Exception:  # noqa: BLE001 - unenrolled/dev: unrestricted
+            delegator = None
+        if delegator is not None:
+            if not delegator.can_delegate:
+                raise HTTPException(
+                    403, f"agent '{parent_agent}' may not delegate")
+            if (delegator.delegate_allowlist is not None
+                    and b.agent_id not in delegator.delegate_allowlist):
+                raise HTTPException(
+                    403, f"agent '{parent_agent}' may not delegate to "
+                         f"'{b.agent_id}'")
+
+        # Delegation governance II: the sub-task's condition is resolved
+        # under the ancestors' effective policy (agent + tenant +
+        # inherited), which the child can only tighten, never loosen.
+        parent_inherited = (run.condition_policy_inherited
+                            if run is not None
+                            else (parent_sub.inherited_policy or {}))
+        try:
+            parent_ident = rt.identity.identity(parent_agent)
+        except Exception:  # noqa: BLE001
+            parent_ident = None
+        parent_tenant = tenant_svc.tenant_of_agent(parent_agent)
+        parent_policy = rt.condition_templates.policy_dict(
+            parent_ident,
+            (parent_tenant.settings.get("condition_policy")
+             if parent_tenant is not None else None),
+            parent_inherited)
+        try:
+            child_ident = rt.identity.identity(b.agent_id)
+        except Exception:  # noqa: BLE001 - unenrolled delegatee: no own policy
+            child_ident = None
+        child_tenant = tenant_svc.tenant_of_agent(b.agent_id)
+        try:
+            resolved_cond, cond_prov = (
+                rt.condition_templates.resolve_condition(
+                    child_ident, b.condition, b.condition_template,
+                    input=b.input,
+                    tenant_policy=(
+                        child_tenant.settings.get("condition_policy")
+                        if child_tenant is not None else None),
+                    inherited_policy=parent_policy))
+        except ConditionTemplateError as e:
+            raise HTTPException(403, str(e))
+        if resolved_cond is None:
+            raise HTTPException(
+                422, "provide 'condition' or 'condition_template'")
+        try:
+            validate_condition(resolved_cond)
+        except ConditionError as e:
+            raise HTTPException(422, f"invalid condition: {e}")
+
+        # Delegation governance III: the chain records every ancestor
+        # hop so the audit log shows who delegated what, under which
+        # policies, down to this sub-task.
+        if run is not None:
+            chain = list(run.delegation_chain) + [{
+                "ref": run.task_id, "kind": "task",
+                "agent_id": run.agent_id, "objective": run.objective}]
+        else:
+            chain = list(parent_sub.delegation_chain) + [{
+                "ref": parent_sub.id, "kind": "subtask",
+                "agent_id": parent_sub.agent_id,
+                "objective": parent_sub.objective}]
         try:
             subtask = rt.subtasks.delegate_task(
                 parent_task_id=task_id,
                 parent_execution_id=parent_exec,
                 agent_id=b.agent_id,
                 objective=b.objective,
-                condition=b.condition,
+                condition=resolved_cond,
                 input=b.input or {},
                 parent_agent_id=parent_agent,
                 budget=run.budget if run is not None else None,
+                condition_provenance=cond_prov,
+                inherited_policy=parent_policy,
+                delegation_chain=chain,
             )
         except SubTaskLimitError as e:
             raise HTTPException(429, str(e))
@@ -2644,6 +2779,12 @@ def make_app(
                     else None
                 ),
                 require_approved_templates=b.require_approved_templates,
+                can_delegate=b.can_delegate,
+                delegate_allowlist=(
+                    set(b.delegate_allowlist)
+                    if b.delegate_allowlist is not None
+                    else None
+                ),
             )
         except IdentityError as e:
             raise HTTPException(422, str(e))

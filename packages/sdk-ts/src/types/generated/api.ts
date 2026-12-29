@@ -33,6 +33,12 @@ export interface ConditionTemplateBody {
   condition: Record<string, unknown>;
   description?: string;
   input_schema?: Record<string, unknown> | unknown;
+  status?: "draft" | "approved";
+  strict?: boolean | unknown;
+}
+
+export interface ConditionTemplateStatusBody {
+  status: "draft" | "approved";
 }
 
 export interface CredIssueBody {
@@ -53,6 +59,9 @@ export interface EnrollBody {
   allowed_recipients?: string[] | unknown;
   condition_templates_only?: boolean;
   allowed_condition_templates?: string[] | unknown;
+  require_approved_templates?: boolean;
+  can_delegate?: boolean;
+  delegate_allowlist?: string[] | unknown;
 }
 
 export interface EnvelopeBody {
@@ -168,7 +177,8 @@ export interface SequentialDelegationBody {
 export interface SubTaskDelegateBody {
   agent_id: string;
   objective: string;
-  condition: Record<string, unknown>;
+  condition?: Record<string, unknown> | unknown;
+  condition_template?: string | unknown;
   input?: Record<string, unknown> | unknown;
 }
 
@@ -181,6 +191,7 @@ export interface TaskBody {
   snapshot?: Record<string, unknown>[];
   untouched?: Record<string, unknown>[];
   idempotency_key?: string | unknown;
+  subtask_id?: string | unknown;
   max_tokens?: number | unknown;
   max_usd?: number | unknown;
   model_pricing?: Record<string, Record<string, number>>;
@@ -199,6 +210,12 @@ export interface TenantBody {
   name: string;
   tier?: string;
   owner_user_id?: string | unknown;
+}
+
+export interface TenantConditionPolicyBody {
+  condition_templates_only?: boolean | unknown;
+  require_approved_templates?: boolean | unknown;
+  allowed_condition_templates?: string[] | unknown;
 }
 
 export interface TenantMemberBody {
@@ -395,6 +412,10 @@ export type ConditionTemplateRegisterV1AdminConditionTemplatesPostResponse = unk
 
 export type ConditionTemplateListV1AdminConditionTemplatesGetResponse = unknown;
 
+export type ConditionTemplateSetStatusV1AdminConditionTemplatesTemplateIdStatusPostRequest = ConditionTemplateStatusBody;
+
+export type ConditionTemplateSetStatusV1AdminConditionTemplatesTemplateIdStatusPostResponse = unknown;
+
 export type ConditionTemplateGetV1AdminConditionTemplatesTemplateIdGetResponse = unknown;
 
 export type ConditionTemplateDeleteV1AdminConditionTemplatesTemplateIdDeleteResponse = unknown;
@@ -422,6 +443,12 @@ export type AssignTenantAgentV1AdminTenantsTenantIdAgentsPostRequest = TenantAge
 export type AssignTenantAgentV1AdminTenantsTenantIdAgentsPostResponse = unknown;
 
 export type UnassignTenantAgentV1AdminTenantsTenantIdAgentsAgentIdDeleteResponse = unknown;
+
+export type SetTenantConditionPolicyV1AdminTenantsTenantIdConditionPolicyPutRequest = TenantConditionPolicyBody;
+
+export type SetTenantConditionPolicyV1AdminTenantsTenantIdConditionPolicyPutResponse = unknown;
+
+export type GetTenantConditionPolicyV1AdminTenantsTenantIdConditionPolicyGetResponse = unknown;
 
 export type SpawnV1IdentityInstancesPostRequest = InstanceBody;
 

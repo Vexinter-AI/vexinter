@@ -2990,6 +2990,69 @@
         }
       }
     },
+    "/v1/admin/condition-templates/{template_id}/status": {
+      "post": {
+        "summary": "Condition Template Set Status",
+        "operationId": "condition_template_set_status_v1_admin_condition_templates__template_id__status_post",
+        "parameters": [
+          {
+            "name": "template_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Template Id"
+            }
+          },
+          {
+            "name": "x-vex-admin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Vex-Admin"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConditionTemplateStatusBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/condition-templates/{template_id}": {
       "get": {
         "summary": "Condition Template Get",
@@ -3547,6 +3610,120 @@
             "schema": {
               "type": "string",
               "title": "Agent Id"
+            }
+          },
+          {
+            "name": "x-vex-admin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Vex-Admin"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/condition-policy": {
+      "put": {
+        "summary": "Set Tenant Condition Policy",
+        "operationId": "set_tenant_condition_policy_v1_admin_tenants__tenant_id__condition_policy_put",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tenant Id"
+            }
+          },
+          {
+            "name": "x-vex-admin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Vex-Admin"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TenantConditionPolicyBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Get Tenant Condition Policy",
+        "operationId": "get_tenant_condition_policy_v1_admin_tenants__tenant_id__condition_policy_get",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tenant Id"
             }
           },
           {
@@ -4672,6 +4849,26 @@
               }
             ],
             "title": "Input Schema"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "approved"
+            ],
+            "title": "Status",
+            "default": "approved"
+          },
+          "strict": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strict"
           }
         },
         "type": "object",
@@ -4680,6 +4877,23 @@
           "condition"
         ],
         "title": "ConditionTemplateBody"
+      },
+      "ConditionTemplateStatusBody": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "approved"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ConditionTemplateStatusBody"
       },
       "CredIssueBody": {
         "properties": {
@@ -4779,6 +4993,30 @@
               }
             ],
             "title": "Allowed Condition Templates"
+          },
+          "require_approved_templates": {
+            "type": "boolean",
+            "title": "Require Approved Templates",
+            "default": false
+          },
+          "can_delegate": {
+            "type": "boolean",
+            "title": "Can Delegate",
+            "default": true
+          },
+          "delegate_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delegate Allowlist"
           }
         },
         "type": "object",
@@ -5342,9 +5580,27 @@
             "title": "Objective"
           },
           "condition": {
-            "additionalProperties": true,
-            "type": "object",
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Condition"
+          },
+          "condition_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Template"
           },
           "input": {
             "anyOf": [
@@ -5362,8 +5618,7 @@
         "type": "object",
         "required": [
           "agent_id",
-          "objective",
-          "condition"
+          "objective"
         ],
         "title": "SubTaskDelegateBody"
       },
@@ -5439,6 +5694,18 @@
               }
             ],
             "title": "Idempotency Key"
+          },
+          "subtask_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtask Id"
           },
           "max_tokens": {
             "anyOf": [
@@ -5579,6 +5846,48 @@
           "name"
         ],
         "title": "TenantBody"
+      },
+      "TenantConditionPolicyBody": {
+        "properties": {
+          "condition_templates_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Templates Only"
+          },
+          "require_approved_templates": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Approved Templates"
+          },
+          "allowed_condition_templates": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Condition Templates"
+          }
+        },
+        "type": "object",
+        "title": "TenantConditionPolicyBody"
       },
       "TenantMemberBody": {
         "properties": {

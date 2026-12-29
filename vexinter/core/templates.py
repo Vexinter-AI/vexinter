@@ -277,7 +277,8 @@ class ConditionTemplateService:
     # -- task resolution ----------------------------------------------
     def resolve_condition(self, agent, condition: dict | None,
                           template_ref, input: dict | None = None,
-                          tenant_policy: dict | None = None
+                          tenant_policy: dict | None = None,
+                          inherited_policy: dict | None = None
                           ) -> tuple[dict | None, dict]:
         """Resolves the concrete condition a task will be verified
         against, plus its provenance.
@@ -285,6 +286,10 @@ class ConditionTemplateService:
         ``tenant_policy`` is the tenant's ``condition_policy`` settings
         dict (see TenantService.set_condition_policy); its rules only
         tighten the agent's own policy, never loosen it.
+        ``inherited_policy`` carries restrictions delegated down from a
+        parent task/subtask (same dict shape); combined with the agent
+        and tenant policies it can only tighten, never loosen, so a
+        sub-task cannot drop restrictions its parent enforced.
 
         Returns ``(condition, provenance)`` where provenance is
         ``{"source": "template", "template_id": ..., "template_status":
@@ -293,12 +298,13 @@ class ConditionTemplateService:
         :meth:`effective_condition` for the policy rules.
         """
         cond, prov = self._resolve(agent, condition, template_ref, input,
-                                   tenant_policy)
+                                   tenant_policy, inherited_policy)
         return cond, prov
 
     def effective_condition(self, agent, condition: dict | None,
                             template_ref, input: dict | None = None,
-                            tenant_policy: dict | None = None
+                            tenant_policy: dict | None = None,
+                            inherited_policy: dict | None = None
                             ) -> dict | None:
         """Resolves the concrete condition a task will be verified against.
 
@@ -317,40 +323,67 @@ class ConditionTemplateService:
         free-form conditions deployment-wide.
         """
         return self._resolve(agent, condition, template_ref, input,
-                             tenant_policy)[0]
+                             tenant_policy, inherited_policy)[0]
 
     @staticmethod
-    def _policy_flags(agent, tenant_policy: dict | None) -> dict:
+    def _policy_flags(agent, tenant_policy: dict | None,
+                      inherited_policy: dict | None = None) -> dict:
         """Effective condition policy for a caller: the agent's own
-        flags OR-ed with the tenant's ``condition_policy`` (monotone
-        tightening — a tenant can require more, never less)."""
+        flags OR-ed with the tenant's ``condition_policy`` and any
+        policy inherited through delegation (monotone tightening: each
+        source can require more, never less; template whitelists
+        intersect across every source that declares one)."""
         tp = tenant_policy or {}
+        ip = inherited_policy or {}
+        whitelists = []
         agent_allowed = (getattr(agent, "allowed_condition_templates",
                                  None) if agent is not None else None)
-        tenant_allowed = tp.get("allowed_condition_templates")
-        if tenant_allowed is not None:
-            tenant_allowed = set(tenant_allowed)
-            agent_allowed = (set(agent_allowed)
-                             if agent_allowed is not None
-                             else set(tenant_allowed))
-            if agent_allowed is not None:
-                agent_allowed &= tenant_allowed
+        if agent_allowed is not None:
+            whitelists.append(set(agent_allowed))
+        for pol in (tp, ip):
+            w = pol.get("allowed_condition_templates")
+            if w is not None:
+                whitelists.append(set(w))
+        allowed = None
+        if whitelists:
+            allowed = whitelists[0]
+            for w in whitelists[1:]:
+                allowed &= w
         return {
-            "templates_only": bool(
-                tp.get("condition_templates_only"))
-            or bool(getattr(agent, "condition_templates_only", False)),
-            "approved_only": bool(
-                tp.get("require_approved_templates"))
-            or bool(getattr(agent, "require_approved_templates", False)),
-            "allowed": agent_allowed,
+            "templates_only": any((
+                tp.get("condition_templates_only"),
+                ip.get("condition_templates_only"),
+                getattr(agent, "condition_templates_only", False))),
+            "approved_only": any((
+                tp.get("require_approved_templates"),
+                ip.get("require_approved_templates"),
+                getattr(agent, "require_approved_templates", False))),
+            "allowed": allowed,
+        }
+
+    @classmethod
+    def policy_dict(cls, agent, tenant_policy: dict | None = None,
+                    inherited_policy: dict | None = None) -> dict:
+        """Materializes the effective condition policy as a plain dict
+        (same shape as a tenant ``condition_policy``), so it can be
+        stored on a task/subtask and passed down the delegation chain
+        as that child's ``inherited_policy``."""
+        flags = cls._policy_flags(agent, tenant_policy, inherited_policy)
+        return {
+            "condition_templates_only": flags["templates_only"],
+            "require_approved_templates": flags["approved_only"],
+            "allowed_condition_templates": (
+                sorted(flags["allowed"])
+                if flags["allowed"] is not None else None),
         }
 
     def _resolve(self, agent, condition: dict | None,
                  template_ref, input: dict | None,
-                 tenant_policy: dict | None = None
+                 tenant_policy: dict | None = None,
+                 inherited_policy: dict | None = None
                  ) -> tuple[dict | None, dict]:
         author = getattr(agent, "agent_id", None) or "operator"
-        flags = self._policy_flags(agent, tenant_policy)
+        flags = self._policy_flags(agent, tenant_policy, inherited_policy)
         if condition is not None and template_ref is not None:
             raise ConditionTemplateError(
                 "provide either 'condition' or 'condition_template', "

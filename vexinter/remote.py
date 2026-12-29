@@ -455,6 +455,7 @@ class RemoteRuntime:
         self, agent_id, *, display_name="", allowed_tools=None,
         allowed_recipients=None, condition_templates_only=False,
         allowed_condition_templates=None, require_approved_templates=False,
+        can_delegate=True, delegate_allowlist=None,
     ):
         return self._http.request(
             "POST",
@@ -477,6 +478,12 @@ class RemoteRuntime:
                     else None
                 ),
                 "require_approved_templates": require_approved_templates,
+                "can_delegate": can_delegate,
+                "delegate_allowlist": (
+                    sorted(delegate_allowlist)
+                    if delegate_allowlist is not None
+                    else None
+                ),
             },
             admin=True,
         )
@@ -945,6 +952,7 @@ class AsyncRemoteRuntime:
         self, agent_id, *, display_name="", allowed_tools=None,
         allowed_recipients=None, condition_templates_only=False,
         allowed_condition_templates=None, require_approved_templates=False,
+        can_delegate=True, delegate_allowlist=None,
     ):
         return await self._http.request(
             "POST",
@@ -967,6 +975,12 @@ class AsyncRemoteRuntime:
                     else None
                 ),
                 "require_approved_templates": require_approved_templates,
+                "can_delegate": can_delegate,
+                "delegate_allowlist": (
+                    sorted(delegate_allowlist)
+                    if delegate_allowlist is not None
+                    else None
+                ),
             },
             admin=True,
         )

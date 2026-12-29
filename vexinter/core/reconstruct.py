@@ -57,6 +57,11 @@ class ServerRuntime(LocalRuntime):
                               else None),
                           condition_template_status=(
                               p.get("condition_template_status")),
+                          delegated_from_subtask=p.get(
+                              "delegated_from_subtask"),
+                          delegation_chain=p.get("delegation_chain") or [],
+                          condition_policy_inherited=
+                              p.get("condition_policy_inherited") or {},
                           instance_id=p.get("instance_id"),
                           credential_id=p.get("credential_id"))
             runs[run.task_id] = run

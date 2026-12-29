@@ -53,6 +53,13 @@ class SubTask:
     depth: int = 1                   # 1 = direct child of a task
     root_task_id: str | None = None  # top-level task this tree belongs to
     budget: Any = None               # inherited from the parent
+    # Delegation governance (recorded at creation, enforced again when
+    # the delegatee turns it into a task): how the declared condition
+    # resolved under the inherited policy, the monotone-tightened
+    # policy the ancestors imposed, and the full delegation chain.
+    condition_provenance: dict = field(default_factory=dict)
+    inherited_policy: dict = field(default_factory=dict)
+    delegation_chain: list = field(default_factory=list)
 
 
 @dataclass
@@ -92,7 +99,10 @@ class SubTaskManager:
     def create_subtask(self, parent_task_id: str, parent_execution_id: str,
                        agent_id: str, objective: str, condition: dict,
                        input: dict, parent_agent_id: str,
-                       budget: Any = None) -> SubTask:
+                       budget: Any = None,
+                       condition_provenance: dict | None = None,
+                       inherited_policy: dict | None = None,
+                       delegation_chain: list | None = None) -> SubTask:
         """Creates a sub-task delegated to another agent.
 
         `parent_task_id` may be a task id (depth 1) or another subtask id
@@ -130,6 +140,9 @@ class SubTaskManager:
             depth=depth,
             root_task_id=root,
             budget=budget,
+            condition_provenance=condition_provenance or {},
+            inherited_policy=inherited_policy or {},
+            delegation_chain=list(delegation_chain or []),
         )
         with self._lock:
             self._sub_tasks[subtask.id] = subtask
@@ -149,6 +162,9 @@ class SubTaskManager:
                 "input": input,
                 "depth": subtask.depth,
                 "root_task_id": subtask.root_task_id,
+                "condition_provenance": subtask.condition_provenance,
+                "inherited_policy": subtask.inherited_policy,
+                "delegation_chain": subtask.delegation_chain,
                 "budget": (subtask.budget.model_dump()
                            if hasattr(subtask.budget, "model_dump")
                            else subtask.budget),
@@ -159,11 +175,17 @@ class SubTaskManager:
     def delegate_task(self, parent_task_id: str, parent_execution_id: str,
                       agent_id: str, objective: str, condition: dict,
                       input: dict, parent_agent_id: str,
-                      budget: Any = None) -> SubTask:
+                      budget: Any = None,
+                      condition_provenance: dict | None = None,
+                      inherited_policy: dict | None = None,
+                      delegation_chain: list | None = None) -> SubTask:
         """Delegates a task to another agent (alias for create_subtask with a delegation event)."""
         subtask = self.create_subtask(parent_task_id, parent_execution_id,
                                        agent_id, objective, condition, input,
-                                       parent_agent_id, budget=budget)
+                                       parent_agent_id, budget=budget,
+                                       condition_provenance=condition_provenance,
+                                       inherited_policy=inherited_policy,
+                                       delegation_chain=delegation_chain)
         
         # Emit delegation event
         self._store.append(EventDraft(

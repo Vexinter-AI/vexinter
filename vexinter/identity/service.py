@@ -68,6 +68,11 @@ class AgentIdentity(BaseModel):
     # "approved"; draft templates are rejected for it even when the
     # deployment allows drafts globally (VEXINTER_ALLOW_DRAFT_TEMPLATES).
     require_approved_templates: bool = False
+    # Delegation governance: when False the agent may not create
+    # sub-tasks at all. `delegate_allowlist`, when non-None, restricts
+    # WHICH agent_ids it may delegate to (None = any enrolled agent).
+    can_delegate: bool = True
+    delegate_allowlist: set[str] | None = None
 
 
 class AgentInstance(BaseModel):
@@ -131,6 +136,8 @@ class IdentityService:
         condition_templates_only: bool = False,
         allowed_condition_templates: set[str] | None = None,
         require_approved_templates: bool = False,
+        can_delegate: bool = True,
+        delegate_allowlist: set[str] | None = None,
     ) -> AgentIdentity:
         if agent_id in self._agents:
             raise IdentityError(f"agent already registered: {agent_id}")
@@ -142,6 +149,8 @@ class IdentityService:
             condition_templates_only=condition_templates_only,
             allowed_condition_templates=allowed_condition_templates,
             require_approved_templates=require_approved_templates,
+            can_delegate=can_delegate,
+            delegate_allowlist=delegate_allowlist,
         )
         self._agents[agent_id] = a
         self._log(
@@ -164,6 +173,12 @@ class IdentityService:
                     else None
                 ),
                 "require_approved_templates": require_approved_templates,
+                "can_delegate": can_delegate,
+                "delegate_allowlist": (
+                    sorted(delegate_allowlist)
+                    if delegate_allowlist is not None
+                    else None
+                ),
             },
         )
         return a
@@ -427,6 +442,12 @@ class IdentityService:
                     ),
                     require_approved_templates=bool(
                         p.get("require_approved_templates", False)),
+                    can_delegate=bool(p.get("can_delegate", True)),
+                    delegate_allowlist=(
+                        set(p["delegate_allowlist"])
+                        if p.get("delegate_allowlist") is not None
+                        else None
+                    ),
                 )
             elif e.type == EventType.INSTANCE_SPAWNED:
                 svc._instances[p["instance_id"]] = AgentInstance(

@@ -33,6 +33,15 @@ class TaskRun(BaseModel):
     condition_source: str = ""
     condition_template_id: str | None = None
     condition_template_status: str | None = None
+    # Delegation governance: when this task was created to execute a
+    # delegated sub-task, `delegated_from_subtask` links back to it and
+    # `delegation_chain` records every ancestor hop (task/subtask ref,
+    # agent, objective) for audit. `condition_policy_inherited` is the
+    # monotone-tightened policy the ancestors imposed; it constrains
+    # any further delegation this task performs.
+    delegated_from_subtask: str | None = None
+    delegation_chain: list[dict] = Field(default_factory=list)
+    condition_policy_inherited: dict = Field(default_factory=dict)
     budget: Budget | None = None
     completed: bool = False
     _intermediary: Any = PrivateAttr(default=None)

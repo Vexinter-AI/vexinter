@@ -1127,6 +1127,10 @@ Two enrollment flags control how an agent may satisfy a task:
 - `require_approved_templates: true`: the agent may only reference
   templates whose status is `approved`; drafts are rejected for it even
   under `VEXINTER_ALLOW_DRAFT_TEMPLATES`.
+- `can_delegate: false`: the agent may not create sub-tasks at all.
+- `delegate_allowlist: ["agent-b", ...]`: when set, the agent may only
+  delegate to the listed agent ids. Both are enforced on
+  `POST /v1/tasks/{id}/subtasks` (see delegation governance below).
 
 ```bash
 curl -X POST http://localhost:8000/v1/identity/agents \
@@ -1161,10 +1165,28 @@ what was asserted and which operator template produced it.
   templates with the same rigor as the [ship
   checklist](#ship-checklist) above.
 - The policy applies at task creation (HTTP `POST /v1/tasks` and the
-  local/remote SDK `Task`). Sub-task conditions created through
-  delegation are authored by the delegating agent and are **not** yet
-  bound by its template policy. Treat multi-agent delegation as a
-  separate trust boundary until that is enforced.
+  local/remote SDK `Task`). **Delegation is governed too**: when an
+  agent delegates a sub-task (`POST /v1/tasks/{id}/subtasks`), the
+  parent's *effective* condition policy (its own flags + tenant +
+  whatever its ancestors imposed) is resolved into an
+  `inherited_policy` that the child's condition must satisfy — a
+  sub-task can tighten restrictions, never loosen them. The check runs
+  twice: once when the sub-task is declared, and again when the
+  delegatee materializes it into a task via `POST /v1/tasks` with
+  `subtask_id` (only the delegatee agent may do that). Both the
+  `SUB_TASK_CREATED` and `TASK_CREATED` events record the resolved
+  condition provenance, the inherited policy and the full
+  `delegation_chain` (every ancestor hop: ref, kind, agent, objective).
+- **Who may delegate** is itself policy: enroll with
+  `can_delegate=false` to forbid an agent from creating sub-tasks, or
+  `delegate_allowlist=["agent-b", ...]` to restrict which agents it may
+  delegate to. Unenrolled agents are unrestricted (dev posture).
+- "Compatible with the original objective" is enforced structurally,
+  not semantically: the sub-task must satisfy the ancestors' template
+  whitelist/approval rules, and its objective is recorded in the chain.
+  There is no proof that a free-form objective is a faithful
+  decomposition of the parent's — treat delegation as a trust boundary
+  and prefer approved templates for sensitive work.
 - Unenrolled/dev callers (`agent` unknown to the identity service) are
   treated as unrestricted, matching the rest of the fail-open dev mode.
 - **Deployment-wide enforcement**: set
