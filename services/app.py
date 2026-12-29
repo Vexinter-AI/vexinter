@@ -2872,6 +2872,7 @@ def make_app(
         from fastapi import Response
 
         m = compute_metrics(rt.store)
+        fatigue = approval_fatigue(rt.store)
 
         def label(value) -> str:
             # Reasons may carry free text (e.g. a validation
@@ -2932,6 +2933,26 @@ def make_app(
                 "integrity_failures",
                 "Integrity failures",
             ),
+            (
+                "vexinter_false_negatives_total",
+                "false_negatives_detected",
+                "False negatives detected",
+            ),
+            (
+                "vexinter_verify_bound_violations_total",
+                "verify_bound_violations",
+                "Verify read bound violations",
+            ),
+            (
+                "vexinter_followup_deadline_giveups_total",
+                "followup_deadline_giveups",
+                "Follow-up deadline give-ups",
+            ),
+            (
+                "vexinter_verdict_unmodeled_reasons_total",
+                "unmodeled_reason_count",
+                "Verdict reasons that fell through the action mapping",
+            ),
         ):
             lines += [
                 f"# HELP {metric_name} {help_text}",
@@ -2959,6 +2980,31 @@ def make_app(
                 "Invocations rejected by reason",
                 "reason",
                 m.get("tool_rejections_by_reason", {}),
+            ),
+            (
+                "vexinter_verdict_actions",
+                "counter",
+                "Verifier verdicts by action",
+                "action",
+                m.get("verdict_actions", {}),
+            ),
+            (
+                "vexinter_hitl_pending_cases",
+                "gauge",
+                "Human-decision cases still pending, by tool",
+                "tool",
+                {t: b["cases_pending"]
+                 for t, b in fatigue["by_tool"].items()
+                 if b["cases_pending"]},
+            ),
+            (
+                "vexinter_hitl_oldest_pending_seconds",
+                "gauge",
+                "Age of the oldest pending human-decision case, by tool",
+                "tool",
+                {t: b["oldest_pending_s"]
+                 for t, b in fatigue["by_tool"].items()
+                 if b["oldest_pending_s"] is not None},
             ),
         ):
             merged: dict[str, int] = {}

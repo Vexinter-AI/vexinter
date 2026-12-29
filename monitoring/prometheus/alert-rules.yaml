@@ -1,0 +1,168 @@
+# Vexinter alert rules (Prometheus alerting format).
+#
+# Load with `rule_files:` in prometheus.yml, or convert to Grafana
+# managed alert rules. All expressions run against the /metrics
+# endpoint, which recomputes every series from the event log per
+# scrape — the _total series are cumulative log counts, so increase()
+# over a window counts events in that window.
+#
+# Tune thresholds to your traffic; the defaults assume a modest
+# deployment (a handful of tasks per hour).
+
+groups:
+  - name: vexinter.verification
+    rules:
+      - alert: VexinterFalseSuccess
+        expr: increase(vexinter_false_successes_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: verification
+        annotations:
+          summary: "Vexinter caught a false success report"
+          description: >-
+            The verifier reported not_met while the tool layer reported
+            success {{ $value | humanize }} time(s) in the last 15m.
+            Detection is working; a sustained rate means agents are
+            systematically misreporting outcomes.
+
+      - alert: VexinterFalseNegative
+        expr: increase(vexinter_false_negatives_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: verification
+        annotations:
+          summary: "Vexinter caught a false failure report"
+          description: >-
+            A run reported failure while the oracle-visible work
+            verifiably happened {{ $value | humanize }} time(s) in the
+            last 15m. Duplicate-work risk: retries and double writes.
+
+      - alert: VexinterVerifyBoundViolation
+        expr: increase(vexinter_verify_bound_violations_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: verification
+        annotations:
+          summary: "Verify read exceeded its declared staleness bound"
+          description: >-
+            {{ $value | humanize }} verdict(s) in the last 15m read
+            state older than the bound the source promised. An adapter
+            contract is broken; verdicts resting on those reads are
+            weaker than they look.
+
+      - alert: VexinterFollowupDeadlineGiveup
+        expr: increase(vexinter_followup_deadline_giveups_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: info
+          component: verification
+        annotations:
+          summary: "Follow-up re-verification gave up at its deadline"
+          description: >-
+            {{ $value | humanize }} follow-up(s) expired their
+            confirm_deadline in the last 15m and escalated. Expected
+            under replica lag; a sustained rate means a source never
+            converges.
+
+      - alert: VexinterUnmodeledVerdictReason
+        expr: increase(vexinter_verdict_unmodeled_reasons_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: info
+          component: verification
+        annotations:
+          summary: "Verdict reasons fell through the action mapping"
+          description: >-
+            {{ $value | humanize }} verdict(s) in the last hour carried
+            a reason with no mapped action. The reason->action enum is
+            too tight; check verdict payloads for unmodeled_reason.
+
+  - name: vexinter.comms
+    rules:
+      - alert: VexinterIntegrityFailure
+        expr: increase(vexinter_integrity_failures_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: comms
+        annotations:
+          summary: "Message channel integrity failure"
+          description: >-
+            Bad signature or ciphertext tampering rejected
+            {{ $value | humanize }} time(s) in the last 15m. Treat as
+            an attack until proven otherwise; check
+            vexinter_message_rejections{reason=~"bad_signature|tampering"}.
+
+      - alert: VexinterAuthFailureSpike
+        expr: increase(vexinter_authentication_errors_total[15m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+          component: comms
+        annotations:
+          summary: "Spike in credential authentication failures"
+          description: >-
+            {{ $value | humanize }} invalid/revoked credential
+            rejections in the last 15m. Could be a revoked-but-still-
+            sending agent, a keyring rotation gap, or probing.
+
+      - alert: VexinterMessageRejectionSpike
+        expr: sum by (reason) (increase(vexinter_message_rejections[15m])) > 20
+        for: 10m
+        labels:
+          severity: warning
+          component: comms
+        annotations:
+          summary: "Message rejections elevated (reason={{ $labels.reason }})"
+          description: >-
+            Reason {{ $labels.reason }} rejected {{ $value |
+            humanize }} message(s) in the last 15m. replay and
+            stale_timestamp spikes can mean clock skew or
+            capture-and-replay; not_authorized spikes can mean a
+            misconfigured pair policy.
+
+  - name: vexinter.hitl
+    rules:
+      - alert: VexinterHITLBacklog
+        expr: max(vexinter_hitl_oldest_pending_seconds) > 3600
+        for: 15m
+        labels:
+          severity: warning
+          component: hitl
+        annotations:
+          summary: "Human-decision backlog older than 1h"
+          description: >-
+            The oldest pending case is {{ $value | humanizeDuration }}
+            old. Telemetry without an owner is still just logging:
+            pending approvals need a rotation or an escalation path.
+
+      - alert: VexinterHITLPendingGrowth
+        expr: sum(vexinter_hitl_pending_cases) > 10
+        for: 30m
+        labels:
+          severity: warning
+          component: hitl
+        annotations:
+          summary: "More than 10 human decisions pending for 30m"
+          description: >-
+            {{ $value | humanize }} cases awaiting human decision.
+            Check vexinter_hitl_pending_cases by tool to find which
+            operation class is starving the queue.
+
+  - name: vexinter.operations
+    rules:
+      - alert: VexinterRejectedOperationsSpike
+        expr: increase(vexinter_rejected_operations_total[15m]) > 50
+        for: 10m
+        labels:
+          severity: warning
+          component: operations
+        annotations:
+          summary: "Tool invocation rejections elevated"
+          description: >-
+            {{ $value | humanize }} tool calls rejected in the last
+            15m. Break down with vexinter_tool_rejections by reason:
+            policy denials, invalid arguments, or a looping agent.

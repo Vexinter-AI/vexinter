@@ -1387,7 +1387,7 @@ Three credential types, used in different planes:
 | `GET /v1/gdpr/erasure-requests` | Erasure request status (admin) |
 | `GET /v1/memory`, `/v1/memory/search` | Cross-session memory |
 | `GET /v1/events` | Global event query (admin) |
-| `GET /metrics` | Prometheus metrics (admin) |
+| `GET /metrics` | Prometheus metrics (admin or `VEXINTER_METRICS_TOKEN`) |
 | `GET /health`, `/ready`, `/live` | Probes |
 
 Admin plane (all under `X-Vex-Admin` or the SPA cookie):
@@ -1395,6 +1395,18 @@ Admin plane (all under `X-Vex-Admin` or the SPA cookie):
 (CRUD, suspend/activate, members, agent binding), `/v1/identity/*`
 (agent enrollment, instances, credentials, rotation), `/v1/cases*`,
 `/v1/chains/verify`, `/v1/metrics`.
+
+**Prometheus series.** `/metrics` recomputes every series from the
+event log on each scrape (no process-local counters). Beyond the
+core counters it exports `vexinter_false_negatives_total`,
+`vexinter_verify_bound_violations_total`,
+`vexinter_followup_deadline_giveups_total`,
+`vexinter_verdict_unmodeled_reasons_total`,
+`vexinter_verdict_actions{action}` and the HITL backlog gauges
+`vexinter_hitl_pending_cases{tool}` /
+`vexinter_hitl_oldest_pending_seconds{tool}`. A ready-to-import
+Grafana dashboard and Prometheus alert rules live in `monitoring/`
+(see `monitoring/README.md` for scrape auth and alert semantics).
 
 ---
 

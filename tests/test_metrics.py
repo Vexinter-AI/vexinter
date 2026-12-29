@@ -67,3 +67,20 @@ def test_metrics_does_not_depend_on_prometheus_client(monkeypatch):
     r = TestClient(_app()).get("/metrics", headers={"X-Vex-Admin": ADMIN})
     assert r.status_code == 200
     assert "vexinter_executions_total" in r.text
+
+
+def test_metrics_exposes_operational_signals():
+    """The alert surface: false negatives, bound violations, give-ups,
+    verdict actions and the HITL backlog must all be scrapeable."""
+    text = TestClient(_app()).get(
+        "/metrics", headers={"X-Vex-Admin": ADMIN}).text
+    for name in (
+        "vexinter_false_negatives_total",
+        "vexinter_verify_bound_violations_total",
+        "vexinter_followup_deadline_giveups_total",
+        "vexinter_verdict_unmodeled_reasons_total",
+        "vexinter_verdict_actions",
+        "vexinter_hitl_pending_cases",
+        "vexinter_hitl_oldest_pending_seconds",
+    ):
+        assert f"# TYPE {name}" in text, name
