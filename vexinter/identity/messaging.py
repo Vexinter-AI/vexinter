@@ -75,12 +75,18 @@ class MessageService:
     """
 
     def __init__(self, identity_service, store,
-                 clock=None, max_skew_s: float = 300.0):
+                 clock=None, max_skew_s: float = 300.0,
+                 sequence_guard=None):
         self._ids = identity_service
         self._store = store
         self._clock = clock or (lambda: now())
         self._max_skew_s = max_skew_s
         self._last_seq: dict[tuple[str, str], int] = {}
+        # Optional shared durable guard (e.g. PostgresSequenceGuard):
+        # when set, sequence state lives in the database so every
+        # replica enforces the same anti-replay floor. None keeps the
+        # per-process behavior (single-worker deployments).
+        self._seq_guard = sequence_guard
         self._inboxes: dict[str, list[Envelope]] = {}
         self._sent: dict[str, Event] = {}
         self._received_ids: set[str] = set()
@@ -92,6 +98,25 @@ class MessageService:
         # rebuild it eagerly so a caller can never send/receive against
         # an empty replay cache.
         self.restore_from_log()
+        if self._seq_guard is not None:
+            self._seed_guard()
+
+    @staticmethod
+    def _seq_key(from_agent: str, to_agent: str) -> str:
+        return f"msgseq|{from_agent}|{to_agent}"
+
+    def set_sequence_guard(self, guard) -> None:
+        """Installs (or replaces) the shared sequence guard after
+        construction, seeding it from the log-restored state so existing
+        pairs keep their floor."""
+        self._seq_guard = guard
+        if guard is not None:
+            self._seed_guard()
+
+    def _seed_guard(self) -> None:
+        for (frm, to), seq in self._last_seq.items():
+            self._seq_guard.advance_if_greater(
+                self._seq_key(frm, to), seq)
 
     def send(self, env: Envelope) -> Envelope:
         try:
@@ -158,6 +183,9 @@ class MessageService:
         return pt
 
     def next_sequence(self, from_agent: str, to_agent: str) -> int:
+        if self._seq_guard is not None:
+            return self._seq_guard.current(
+                self._seq_key(from_agent, to_agent)) + 1
         return self._last_seq.get((from_agent, to_agent), 0) + 1
 
     def pending_for(self, agent_id: str) -> list[Envelope]:
@@ -211,7 +239,15 @@ class MessageService:
             raise Rejection(RejectionReason.STALE_TS,
                             f"skew of {skew:.0f}s")
         pair = (env.header.from_agent, env.header.to_agent)
-        if env.header.sequence <= self._last_seq.get(pair, 0):
+        if self._seq_guard is not None:
+            # Early check only fixes the rejection reason; the atomic
+            # advance at the end of _verify is authoritative.
+            if (env.header.sequence
+                    <= self._seq_guard.current(self._seq_key(*pair))):
+                raise Rejection(RejectionReason.REPLAY,
+                                f"sequence {env.header.sequence} "
+                                "already seen")
+        elif env.header.sequence <= self._last_seq.get(pair, 0):
             raise Rejection(RejectionReason.REPLAY,
                             f"sequence {env.header.sequence} already seen")
         if not self._ids.can_communicate_with(env.header.from_credential,
@@ -219,7 +255,14 @@ class MessageService:
             raise Rejection(RejectionReason.NOT_AUTHORIZED,
                             f"{env.header.from_agent} cannot write to "
                             f"{env.header.to_agent}")
-        self._last_seq[pair] = env.header.sequence
+        if self._seq_guard is not None:
+            if not self._seq_guard.advance_if_greater(
+                    self._seq_key(*pair), env.header.sequence):
+                raise Rejection(RejectionReason.REPLAY,
+                                f"sequence {env.header.sequence} "
+                                "already seen")
+        else:
+            self._last_seq[pair] = env.header.sequence
 
     def _reject(self, env: Envelope, r: Rejection) -> None:
         """ The failed attempt is audited, WITHOUT message content.

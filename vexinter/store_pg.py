@@ -23,7 +23,7 @@ MIGRATIONS_DIR = SCHEMA_PATH.parent / "migrations"
 # Version of sql/schema.sql applied by init_schema. Bump it whenever the
 # schema changes in a way old code cannot tolerate; init_schema refuses to
 # run older code against a newer database.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def _row_to_event(row) -> Event:
@@ -288,3 +288,67 @@ class PostgresSequenceGuard:
                     "WHERE seen_at < now() - make_interval(secs => %s::float8)",
                     (self._retention_s,))
         return created
+
+    # -- monotonic sequence state (agent messaging anti-replay) --------
+
+    def current(self, key: str) -> int:
+        """Last accepted sequence for `key`, shared across replicas."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT last_seq FROM vex_api_seq WHERE k = %s",
+                (key,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def advance_if_greater(self, key: str, seq: int) -> bool:
+        """Atomically accepts `seq` only when it exceeds the stored
+        value, then stores it. Returns False on replay/out-of-order.
+        The single upsert is the compare-and-swap: concurrent callers
+        serialize on the row lock."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO vex_api_seq (k, last_seq) VALUES (%s, %s) "
+                "ON CONFLICT (k) DO UPDATE SET last_seq = EXCLUDED.last_seq "
+                "WHERE vex_api_seq.last_seq < EXCLUDED.last_seq "
+                "RETURNING last_seq", (key, seq)).fetchone()
+        return row is not None
+
+
+class PostgresSchedulerLease:
+    """Leader lease for background workers (follow-up scheduler).
+
+    One named lease per deployment; replicas call ``check`` on every
+    tick and only the holder runs scheduled work. The lease expires if
+    the holder dies, so a standby takes over after ``ttl_s`` without
+    manual intervention. ``check`` is a single atomic upsert: two
+    contenders cannot both win."""
+
+    def __init__(self, store: PostgresEventStore, name: str = "followups",
+                 ttl_s: float = 30.0, owner: str | None = None):
+        import os
+        import socket
+        import uuid
+        self._pool = store._pool
+        self._name = name
+        self._ttl_ms = max(1, int(ttl_s * 1000))
+        self._owner = owner or (
+            f"{socket.gethostname()}:{os.getpid()}:"
+            f"{uuid.uuid4().hex[:8]}")
+
+    @property
+    def owner(self) -> str:
+        return self._owner
+
+    def check(self) -> bool:
+        """True when this process holds (or just acquired) the lease."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO vex_scheduler_lease (name, owner, expires_at) "
+                "VALUES (%s, %s, now() + %s * interval '1 millisecond') "
+                "ON CONFLICT (name) DO UPDATE SET "
+                "owner = EXCLUDED.owner, "
+                "expires_at = EXCLUDED.expires_at, renewed_at = now() "
+                "WHERE vex_scheduler_lease.expires_at < now() "
+                "OR vex_scheduler_lease.owner = EXCLUDED.owner "
+                "RETURNING owner",
+                (self._name, self._owner, self._ttl_ms)).fetchone()
+        return row is not None and row[0] == self._owner

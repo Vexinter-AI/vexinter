@@ -4,8 +4,9 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .events import EventDraft, EventType, now
+from .events import Event, EventDraft, EventType, now
 from .statemachine import state_from_verdict
+from .store import EventQuery
 from .taskrun import TaskRun
 
 
@@ -38,6 +39,9 @@ class FollowupScheduler:
     """
 
     _GROWTH = 2.0
+    # Mirrors _Pending.max_attempts: a follow-up that already exhausted
+    # its attempts before this worker saw it is not restored.
+    MAX_RESTORED_ATTEMPTS = 3
 
     def __init__(self, store, verifier, recovery=None, tracker=None):
         self._store, self._verifier = store, verifier
@@ -119,3 +123,52 @@ class FollowupScheduler:
         self._pending.append(_Pending(
             run=run, reason=reason, due_at=due_at, attempts=attempts,
             deadline=deadline))
+
+    def sync_pending(self, runs: dict) -> int:
+        """Reconciles ``_pending`` with the event log.
+
+        Adds follow-ups that are scheduled and unfinished but missing
+        locally — scheduled by another replica, or before this worker
+        booted. Items already pending keep their in-memory state
+        (attempts, backoff), so a standby that becomes leader does not
+        restart the retry schedule. Returns the number added."""
+        agendadas: dict[str, Event] = {}
+        for e in self._store.query(EventQuery(
+                types={EventType.FOLLOWUP_SCHEDULED},
+                limit=1_000_000)):
+            if e.execution_id:
+                agendadas[e.execution_id] = e
+        ejecutadas: dict[str, list[Event]] = {}
+        for e in self._store.query(EventQuery(
+                types={EventType.FOLLOWUP_EXECUTED},
+                limit=1_000_000)):
+            if e.execution_id:
+                ejecutadas.setdefault(e.execution_id, []).append(e)
+        by_exec = {r.execution_id: r for r in runs.values()}
+        have = {p.run.execution_id for p in self._pending}
+        added = 0
+        for eid, ev in agendadas.items():
+            if eid in have:
+                continue
+            run = by_exec.get(eid)
+            if run is None:
+                continue
+            hechas = [x for x in ejecutadas.get(eid, []) if x.ts >= ev.ts]
+            n = len(hechas)
+            p = ev.payload or {}
+            deadline = None
+            raw_deadline = p.get("deadline")
+            if raw_deadline:
+                try:
+                    deadline = datetime.fromisoformat(raw_deadline)
+                except (TypeError, ValueError):
+                    deadline = None
+            if deadline is None and n >= self.MAX_RESTORED_ATTEMPTS:
+                continue
+            if hechas and (hechas[-1].payload or {}).get("status") == "met":
+                continue
+            due = (now() if n else datetime.fromisoformat(
+                p.get("due_at", now().isoformat())))
+            self.restore(run, p.get("reason", ""), due, n, deadline)
+            added += 1
+        return added

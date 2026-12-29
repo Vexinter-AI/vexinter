@@ -23,7 +23,7 @@ follow are the operational detail behind each row.
 | **Transport and sessions** | Signed data-plane requests; session cookies `Secure` + `SameSite=Strict` by default | TLS termination (the container does not terminate TLS), a reverse proxy in front, `VEXINTER_COOKIE_SECURE=1` behind HTTPS |
 | **Plan enforcement** | Ed25519-signed license documents validated locally; 7-day offline grace; local state cannot unlock paid features | Secrecy of `VEXINTER_LICENSE_TOKEN`; the license endpoint is the only credential that matters |
 | **Erasure legality** | Crypto-shredding is implemented and its residue is documented and tested | Whether encrypted-but-intact residue satisfies an erasure request is a jurisdiction-dependent legal question. Counsel decides, not this document (see the banner in the Compliance tab) |
-| **Execution durability** | Guardrails, budgets, idempotency deduplication and the recovery engine are enforced per execution | PostgreSQL on a persistent volume (the default store resets on restart), exactly one scheduler replica, a shared sequence store for multi-node messaging |
+| **Execution durability** | Guardrails, budgets, idempotency deduplication and the recovery engine are enforced per execution | PostgreSQL on a persistent volume (the default store resets on restart); with Postgres the scheduler is leader-elected and messaging anti-replay state is shared across replicas |
 | **Agent runtime** | Verification of what agents *claim*, never management of what they *are* | Agent processes, containers, scaling and lifecycle. Vexinter enrolls identities; it does not run or destroy workloads |
 
 ---
@@ -228,12 +228,21 @@ over `env_file`; a single-host `.env` is acceptable for development.
   Kubernetes, Postgres as a `StatefulSet` (or managed instance) with
   a `PersistentVolumeClaim` using a `Retain` reclaim policy; never
   mount the database on the same PVC/lifecycle as the Vexinter pods.
-- **Scheduler placement.** Follow-up scheduling is not
-  leader-elected: run `VEXINTER_SCHEDULER_INTERVAL_S` on exactly one
+- **Scheduler placement.** With `VEXINTER_PG_DSN` the follow-up
+  scheduler is leader-elected: every replica races an atomic lease
+  (`vex_scheduler_lease`, TTL `max(15s, 3 x VEXINTER_SCHEDULER_INTERVAL_S)`)
+  and only the holder runs due follow-ups, so `VEXINTER_SCHEDULER_INTERVAL_S`
+  can be enabled on all replicas. The leader also reconciles its pending
+  queue from the event log every `VEXINTER_SCHEDULER_SYNC_S` seconds
+  (default 30), so a standby that takes over after a leader crash picks
+  up work scheduled by the dead replica without a restart. Without
+  Postgres the scheduler stays per-process: run it on exactly one
   replica.
-- **Multi-node messaging.** Anti-replay sequence state is
-  per-process; multi-node deployments must route a given agent pair
-  through a single node or add a shared sequence store. The API
+- **Multi-node messaging.** With `VEXINTER_PG_DSN` the agent-to-agent
+  anti-replay sequence state is shared and durable (`vex_api_seq`,
+  monotonic per sender/recipient pair, atomic upsert), so envelopes can
+  arrive at any replica. Without Postgres the sequence floor is
+  per-process: route a given agent pair through a single node. The API
   itself is safe to replicate for authentication and replay
   protection (Postgres-backed sequence guard and rate limiting).
 - **Per-client rate limits are replica-safe.** With

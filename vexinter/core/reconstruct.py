@@ -6,11 +6,9 @@ nothing else is duplicated into tables.
 """
 from __future__ import annotations
 
-from datetime import datetime
-
 from ..identity import IdentityService
 from .conditions import canonical_json
-from .events import Event, EventType, now
+from .events import EventType
 from .runtime import LocalRuntime
 from .store import EventQuery
 from .taskrun import TaskRun
@@ -99,37 +97,7 @@ class ServerRuntime(LocalRuntime):
 
     def _restore_followups(self, runs: dict[str, TaskRun]) -> None:
         """One pending review per execution: the last scheduled one, unless
-        it already finished with 'met' or exhausted its attempts since then."""
-        by_exec = {r.execution_id: r for r in runs.values()}
-        agendadas: dict[str, Event] = {}
-        for e in self.store.query(EventQuery(
-                types={EventType.FOLLOWUP_SCHEDULED}, limit=1_000_000)):
-            if e.execution_id:
-                agendadas[e.execution_id] = e
-        ejecutadas: dict[str, list[Event]] = {}
-        for e in self.store.query(EventQuery(
-                types={EventType.FOLLOWUP_EXECUTED}, limit=1_000_000)):
-            if e.execution_id:
-                ejecutadas.setdefault(e.execution_id, []).append(e)
-        for eid, ev in agendadas.items():
-            run = by_exec.get(eid)
-            if run is None:
-                continue
-            hechas = [x for x in ejecutadas.get(eid, []) if x.ts >= ev.ts]
-            n = len(hechas)
-            p = ev.payload or {}
-            deadline = None
-            raw_deadline = p.get("deadline")
-            if raw_deadline:
-                try:
-                    deadline = datetime.fromisoformat(raw_deadline)
-                except (TypeError, ValueError):
-                    deadline = None
-            if deadline is None and n >= self.MAX_FOLLOWUP_ATTEMPTS:
-                continue
-            if hechas and (hechas[-1].payload or {}).get("status") == "met":
-                continue
-            due = (now() if n else datetime.fromisoformat(
-                p.get("due_at", now().isoformat())))
-            self.scheduler.restore(run, p.get("reason", ""), due, n,
-                                   deadline=deadline)
+        it already finished with 'met' or exhausted its attempts since then.
+        Delegates to the scheduler's log reconciliation, the same code a
+        standby replica runs when it wins the leader lease."""
+        self.scheduler.sync_pending(runs)

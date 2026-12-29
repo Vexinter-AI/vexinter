@@ -3296,6 +3296,24 @@ def make_app(
     # Phase 8: Startup/Shutdown (lifespan en vez de on_event deprecado)
     scheduler_interval = float(
         os.environ.get("VEXINTER_SCHEDULER_INTERVAL_S", "0") or 0)
+    scheduler_sync_s = float(
+        os.environ.get("VEXINTER_SCHEDULER_SYNC_S", "30") or 30)
+
+    # Multi-replica coordination: with PostgresEventStore every worker
+    # shares the same durable state. The messaging sequence guard makes
+    # agent-to-agent anti-replay global (not per-process), and the
+    # scheduler lease ensures only one replica runs due follow-ups.
+    scheduler_lease = None
+    if _is_pg:
+        from vexinter.store_pg import (
+            PostgresSchedulerLease,
+            PostgresSequenceGuard,
+        )
+        rt.messaging.set_sequence_guard(PostgresSequenceGuard(store))
+        scheduler_lease = PostgresSchedulerLease(
+            store,
+            ttl_s=max(15.0, scheduler_interval * 3
+                      if scheduler_interval > 0 else 30.0))
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -3305,9 +3323,22 @@ def make_app(
         sched_task = None
         if scheduler_interval > 0:
             async def _scheduler_loop() -> None:
+                last_sync = 0.0
                 while True:
                     await asyncio.sleep(scheduler_interval)
                     try:
+                        if (scheduler_lease is not None
+                                and not await asyncio.to_thread(
+                                    scheduler_lease.check)):
+                            continue  # another replica holds the lease
+                        now_m = time.monotonic()
+                        if now_m - last_sync >= scheduler_sync_s:
+                            # Reconcile pendings with the log: picks up
+                            # follow-ups scheduled by other replicas or
+                            # before this worker booted.
+                            await asyncio.to_thread(
+                                rt.scheduler.sync_pending, rt.runs)
+                            last_sync = now_m
                         await asyncio.to_thread(
                             rt.scheduler.run_due)
                         await asyncio.to_thread(

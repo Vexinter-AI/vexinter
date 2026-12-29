@@ -112,3 +112,10 @@ CREATE TABLE IF NOT EXISTS vex_tier_usage (
 );
 
 CREATE INDEX IF NOT EXISTS idx_vex_tenant_agent_tenant ON vex_tenant_agent (tenant_id);
+
+CREATE TABLE IF NOT EXISTS vex_scheduler_lease (
+    name       TEXT PRIMARY KEY,
+    owner      TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    renewed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
