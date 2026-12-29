@@ -36,6 +36,12 @@ jobs:
           cache-dependency-path: packages/sdk-ts/package-lock.json
       - run: npm ci
         working-directory: packages/sdk-ts
+      - name: Generated types match the OpenAPI spec
+        run: |
+          VEXINTER_DEV_MODE=1 python -c "from services.app import make_app; from vexinter.core.sdk_generator import export_openapi_schema; export_openapi_schema(make_app(), 'packages/sdk-ts/openapi.json')"
+          cd packages/sdk-ts
+          npm run generate:types
+          git diff --exit-code -- openapi.json src/types/generated
       - run: npm run build
         working-directory: packages/sdk-ts
       - run: npm test
