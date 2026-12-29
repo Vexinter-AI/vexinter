@@ -52,6 +52,13 @@ class ServerRuntime(LocalRuntime):
                           objective=p.get("objective", ""),
                           condition=p.get("condition") or {},
                           input=p.get("input") or {},
+                          condition_source=p.get("condition_source", ""),
+                          condition_template_id=(
+                              p.get("condition_template")
+                              if p.get("condition_source") == "template"
+                              else None),
+                          condition_template_status=(
+                              p.get("condition_template_status")),
                           instance_id=p.get("instance_id"),
                           credential_id=p.get("credential_id"))
             runs[run.task_id] = run

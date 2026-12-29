@@ -454,7 +454,7 @@ class RemoteRuntime:
     def enroll_agent(
         self, agent_id, *, display_name="", allowed_tools=None,
         allowed_recipients=None, condition_templates_only=False,
-        allowed_condition_templates=None,
+        allowed_condition_templates=None, require_approved_templates=False,
     ):
         return self._http.request(
             "POST",
@@ -476,6 +476,7 @@ class RemoteRuntime:
                     if allowed_condition_templates is not None
                     else None
                 ),
+                "require_approved_templates": require_approved_templates,
             },
             admin=True,
         )
@@ -943,7 +944,7 @@ class AsyncRemoteRuntime:
     async def enroll_agent(
         self, agent_id, *, display_name="", allowed_tools=None,
         allowed_recipients=None, condition_templates_only=False,
-        allowed_condition_templates=None,
+        allowed_condition_templates=None, require_approved_templates=False,
     ):
         return await self._http.request(
             "POST",
@@ -965,6 +966,7 @@ class AsyncRemoteRuntime:
                     if allowed_condition_templates is not None
                     else None
                 ),
+                "require_approved_templates": require_approved_templates,
             },
             admin=True,
         )

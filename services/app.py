@@ -176,6 +176,9 @@ class EnrollBody(BaseModel):
     # Optional whitelist of template ids the agent may use; setting it
     # also forces template-only task creation.
     allowed_condition_templates: list[str] | None = None
+    # When True the agent may only reference templates whose status is
+    # "approved"; draft templates are rejected for it.
+    require_approved_templates: bool = False
 
 
 class InstanceBody(BaseModel):
@@ -313,6 +316,16 @@ class ConditionTemplateBody(BaseModel):
     condition: dict
     description: str = ""
     input_schema: dict | None = None
+    # "approved" templates are usable by tasks immediately; "draft"
+    # templates are registered but not resolvable until approved.
+    status: Literal["draft", "approved"] = "approved"
+    # When True, lint warnings reject the registration; when None the
+    # VEXINTER_CONDITION_LINT_STRICT deployment flag decides.
+    strict: bool | None = None
+
+
+class ConditionTemplateStatusBody(BaseModel):
+    status: Literal["draft", "approved"]
 
 
 def _adapter_allowed_prefixes() -> tuple[str, ...]:
@@ -1020,6 +1033,13 @@ def make_app(
                       objective=p.get("objective", ""),
                       condition=p.get("condition") or {},
                       input=p.get("input") or {},
+                      condition_source=p.get("condition_source", ""),
+                      condition_template_id=(
+                          p.get("condition_template")
+                          if p.get("condition_source") == "template"
+                          else None),
+                      condition_template_status=(
+                          p.get("condition_template_status")),
                       instance_id=p.get("instance_id"),
                       credential_id=p.get("credential_id"))
             rt.runs[run.task_id] = run
@@ -1183,9 +1203,11 @@ def make_app(
         except Exception:  # noqa: BLE001 - unenrolled/dev caller: no policy
             agent_ident = None
         try:
-            b.condition = rt.condition_templates.effective_condition(
-                agent_ident, b.condition, b.condition_template,
-                input=b.input)
+            resolved, provenance = (
+                rt.condition_templates.resolve_condition(
+                    agent_ident, b.condition, b.condition_template,
+                    input=b.input))
+            b.condition = resolved
         except ConditionTemplateError as e:
             raise HTTPException(403, str(e))
         if b.condition is None:
@@ -1199,9 +1221,9 @@ def make_app(
         # Serialized so two concurrent retries of the same
         # idempotency_key cannot both pass the dedup check.
         with task_create_lock:
-            return _create_task(b, _p, agent)
+            return _create_task(b, _p, agent, provenance)
 
-    def _create_task(b: TaskBody, _p, agent: str):
+    def _create_task(b: TaskBody, _p, agent: str, provenance: dict):
         subscriber_email, subscriber_plan = _resolve_subscriber(_p)
 
         # Idempotent creation: a client retrying after a network cut
@@ -1311,6 +1333,9 @@ def make_app(
             objective=b.objective,
             condition=cast(dict, b.condition),
             input=b.input,
+            condition_source=provenance.get("source", ""),
+            condition_template_id=provenance.get("template_id"),
+            condition_template_status=provenance.get("template_status"),
             instance_id=_p.instance_id if _p else None,
             credential_id=_p.credential_id if _p else None,
             budget=budget,
@@ -1325,6 +1350,9 @@ def make_app(
                     "objective": run.objective,
                     "condition": run.condition,
                     "condition_template": b.condition_template,
+                    "condition_source": run.condition_source,
+                    "condition_template_status":
+                        run.condition_template_status,
                     "input": run.input,
                     "instance_id": run.instance_id,
                     "credential_id": run.credential_id,
@@ -2603,6 +2631,7 @@ def make_app(
                     if b.allowed_condition_templates is not None
                     else None
                 ),
+                require_approved_templates=b.require_approved_templates,
             )
         except IdentityError as e:
             raise HTTPException(422, str(e))
@@ -2617,13 +2646,25 @@ def make_app(
     # allowed_condition_templates) must verify tasks against one of
     # these instead of authoring free-form conditions.
 
-    @app.post("/v1/admin/condition-templates",
-              dependencies=[Depends(require_admin)])
-    def condition_template_register(b: ConditionTemplateBody):
+    @app.post("/v1/admin/condition-templates")
+    def condition_template_register(
+            b: ConditionTemplateBody,
+            operator: str | None = Depends(require_admin)):
         try:
             return rt.condition_templates.register(
                 b.template_id, b.condition, b.description,
-                input_schema=b.input_schema)
+                input_schema=b.input_schema, status=b.status,
+                actor=operator or "dev", strict=b.strict)
+        except ConditionTemplateError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/v1/admin/condition-templates/{template_id}/status")
+    def condition_template_set_status(
+            template_id: str, b: ConditionTemplateStatusBody,
+            operator: str | None = Depends(require_admin)):
+        try:
+            return rt.condition_templates.set_status(
+                template_id, b.status, actor=operator or "dev")
         except ConditionTemplateError as e:
             raise HTTPException(422, str(e))
 

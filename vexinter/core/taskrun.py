@@ -25,6 +25,14 @@ class TaskRun(BaseModel):
     # Entries: {"system": str, "query": dict, "ignore": [str]?}.
     untouched: list[dict] = Field(default_factory=list)
     collaborators: list[str] = Field(default_factory=list)
+    # Provenance of `condition`, snapshotted at task creation: whether
+    # the operator supplied it free-form or the task referenced a
+    # condition template, and the template's lifecycle status at that
+    # moment. The verifier uses it for condition-governance policies
+    # (e.g. sensitive operations requiring an approved template).
+    condition_source: str = ""
+    condition_template_id: str | None = None
+    condition_template_status: str | None = None
     budget: Budget | None = None
     completed: bool = False
     _intermediary: Any = PrivateAttr(default=None)

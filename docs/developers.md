@@ -1031,6 +1031,58 @@ class — one silent pass warns on `effectful_irreversible`, five are
 required on `read`. Wire it into CI over your benchmark corpus to catch
 a template that passes its own tests but misses a fault class.
 
+### Template lifecycle and governance
+
+Templates carry a lifecycle `status` plus authorship metadata, all
+persisted in the event log:
+
+- `approved` (the default): usable by tasks immediately.
+- `draft`: registered but **not resolvable** — task creation referencing
+  it fails until an operator approves it.
+
+```bash
+# register a draft for review
+curl -X POST http://localhost:8000/v1/admin/condition-templates \
+     -H "X-Vex-Admin: $VEXINTER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"template_id": "invoice-paid-v2",
+          "condition": {...}, "status": "draft"}'
+
+# approve it (records approved_by)
+curl -X POST http://localhost:8000/v1/admin/condition-templates/invoice-paid-v2/status \
+     -H "X-Vex-Admin: $VEXINTER_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"status": "approved"}'
+```
+
+Every registration and status change records the acting operator
+(`created_by`, `updated_by`, `approved_by`, timestamps), so the audit
+trail shows who authored, last touched and approved each condition.
+`GET /v1/admin/condition-templates` exposes all of it.
+
+Quality gates on top of warn-only lint:
+
+- `strict: true` on registration (or the deployment flag
+  `VEXINTER_CONDITION_LINT_STRICT=1`) rejects conditions that produce
+  lint warnings instead of only reporting them.
+- Per-agent `require_approved_templates: true` at enrollment rejects
+  draft templates for that agent even when the deployment allows drafts
+  globally (`VEXINTER_ALLOW_DRAFT_TEMPLATES=1`, a dev escape hatch that
+  is off by default).
+
+And the verdict-side enforcement for sensitive work: when
+`VEXINTER_SENSITIVE_OPS_REQUIRE_APPROVED=1`, any task that invoked a
+sensitive operation class must have been created against an **approved**
+template — free-form conditions and draft templates yield an
+`inconclusive` verdict with reason `unapproved_condition` and a `human`
+recovery action. The sensitive classes default to
+`effectful_irreversible` and are configurable via
+`VEXINTER_SENSITIVE_OP_CLASSES` (comma-separated `OperationClass`
+values). Provenance (`condition_source`, `condition_template_id`,
+`condition_template_status`) is snapshotted on the `TASK_CREATED` event,
+so approving a template later does not retroactively bless runs created
+while it was a draft.
+
 ### Constrain an agent at enrollment
 
 Two enrollment flags control how an agent may satisfy a task:
@@ -1042,6 +1094,9 @@ Two enrollment flags control how an agent may satisfy a task:
   allow-list. When set (even without `condition_templates_only`), the
   agent must use a template **and** it must be one of the listed ids;
   free-form conditions are rejected too.
+- `require_approved_templates: true`: the agent may only reference
+  templates whose status is `approved`; drafts are rejected for it even
+  under `VEXINTER_ALLOW_DRAFT_TEMPLATES`.
 
 ```bash
 curl -X POST http://localhost:8000/v1/identity/agents \

@@ -257,7 +257,7 @@ class VerdictAction(str, Enum):
 
 # Bump when the enum or the reason->action mapping changes; stamped on
 # every verdict so stored rows stay interpretable.
-ACTION_SCHEMA_VERSION = 1
+ACTION_SCHEMA_VERSION = 2
 
 # Declared mapping from node failure reasons to the recovery action
 # they imply. Reasons absent from this table are unmodeled: their raw
@@ -277,6 +277,9 @@ _REASON_ACTION = {
     "no_result": VerdictAction.RETRY,
     # A binding or reference cannot resolve: operator input is wrong.
     "unresolved_reference": VerdictAction.HUMAN,
+    # Governance violation: the verification itself is untrusted, only
+    # an operator can decide whether the run stands.
+    "unapproved_condition": VerdictAction.HUMAN,
 }
 
 _ACTION_PRIORITY = {

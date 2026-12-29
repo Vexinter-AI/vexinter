@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel
@@ -102,15 +103,19 @@ class Verifier:
             ctx.claimed.update(merged)   
         root = eval_condition(cond, ctx, self._router)
         scope_node = self._eval_untouched(run, ctx)
+        # Condition-governance policy applies to the task's own
+        # condition, not to ad-hoc post-recovery re-verification.
+        policy_node = (self._condition_policy_node(run)
+                       if condition is None else None)
         action_ts = self._last_action_ts(run)
-        tree = root
-        if scope_node is not None:
-            tree = NodeResult(
-                op="verification",
-                outcome=combine_all([root.outcome, scope_node.outcome]),
-                provisional=root.provisional or scope_node.provisional,
-                followup=root.followup or scope_node.followup,
-                children=[root, scope_node])
+        children = [c for c in (root, scope_node, policy_node)
+                    if c is not None]
+        tree = children[0] if len(children) == 1 else NodeResult(
+            op="verification",
+            outcome=combine_all([c.outcome for c in children]),
+            provisional=any(c.provisional for c in children),
+            followup=any(c.followup for c in children),
+            children=children)
         return self.from_node(
             run, tree,
             scope="post_recovery" if condition is not None else "task",
@@ -193,6 +198,53 @@ class Verifier:
                                consistency=obs.consistency,
                                source=obs.source)],
             sensitive=True)
+
+    @staticmethod
+    @staticmethod
+    def _sensitive_op_classes() -> set[str]:
+        raw = os.environ.get(
+            "VEXINTER_SENSITIVE_OP_CLASSES", "effectful_irreversible")
+        return {c.strip().lower() for c in raw.split(",") if c.strip()}
+
+    def _condition_policy_node(self, run) -> NodeResult | None:
+        """Condition-governance check: when
+        VEXINTER_SENSITIVE_OPS_REQUIRE_APPROVED is set, a task that
+        invoked a sensitive operation class must have been verified
+        against an operator-approved condition template. The provenance
+        was snapshotted at task creation, so a template approved later
+        does not retroactively bless the run. Returns an inconclusive
+        node (verification cannot be trusted, route to review) when the
+        policy is violated; None when it passes or is disabled."""
+        if os.environ.get("VEXINTER_SENSITIVE_OPS_REQUIRE_APPROVED") not in (
+                "1", "true", "True"):
+            return None
+        sensitive = self._sensitive_op_classes()
+        try:
+            evs = self._store.query(EventQuery(
+                execution_id=run.execution_id,
+                types={EventType.TOOL_INVOKED}, limit=10_000))
+        except Exception:  # noqa: BLE001 - policy must never break verify
+            return None
+        hit = sorted({
+            str((e.payload or {}).get("operation_class"))
+            for e in evs
+            if str((e.payload or {}).get("operation_class")) in sensitive})
+        if not hit:
+            return None
+        approved = (getattr(run, "condition_source", "") == "template"
+                    and getattr(run, "condition_template_status", None)
+                    == "approved")
+        if approved:
+            return None
+        source = getattr(run, "condition_source", "") or "none"
+        tstatus = getattr(run, "condition_template_status", None)
+        return NodeResult(
+            op="condition_policy", outcome="inconclusive",
+            reason="unapproved_condition", sensitive=True,
+            detail=(f"task invoked sensitive operation class(es) "
+                    f"{', '.join(hit)} but its condition was not an "
+                    "operator-approved template "
+                    f"(source={source}, template_status={tstatus})"))
 
     @staticmethod
     def _iter_evidence(node: NodeResult):

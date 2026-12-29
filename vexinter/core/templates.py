@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import UTC, datetime
 from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
@@ -33,10 +34,16 @@ _log = logging.getLogger("vexinter.templates")
 _TEMPLATE_EVENT = "condition_template"
 _STREAM = "templates"
 
+TEMPLATE_STATUSES = ("draft", "approved")
+
 
 class ConditionTemplateError(Exception):
     """Raised when a template reference cannot be resolved or is not
     permitted for the calling agent."""
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name) in ("1", "true", "True")
 
 
 def _templates_only() -> bool:
@@ -44,8 +51,20 @@ def _templates_only() -> bool:
     for every caller and tasks must reference a registered template.
     Fail-closed like VEXINTER_ALLOW_VOLATILE_KEYS: unset means
     free-form stays allowed."""
-    return os.environ.get("VEXINTER_CONDITIONS_TEMPLATES_ONLY") in (
-        "1", "true", "True")
+    return _env_flag("VEXINTER_CONDITIONS_TEMPLATES_ONLY")
+
+
+def _allow_draft_templates() -> bool:
+    """Dev escape hatch: when set, draft templates may be referenced
+    by tasks. Production deployments leave it unset so only operator-
+    approved templates resolve."""
+    return _env_flag("VEXINTER_ALLOW_DRAFT_TEMPLATES")
+
+
+def _lint_strict() -> bool:
+    """When set, lint warnings reject registration instead of only
+    being reported. Off by default so existing flows keep working."""
+    return _env_flag("VEXINTER_CONDITION_LINT_STRICT")
 
 
 class ConditionTemplateService:
@@ -59,17 +78,23 @@ class ConditionTemplateService:
     # -- persistence -------------------------------------------------
     def _log(self, op: str, template_id: str,
              condition: dict | None = None, description: str = "",
-             input_schema: dict | None = None) -> None:
+             input_schema: dict | None = None, actor: str | None = None,
+             status: str | None = None) -> None:
         if self._store is None:
             return
         payload: dict[str, Any] = {
-            "event": _TEMPLATE_EVENT, "op": op, "template_id": template_id}
+            "event": _TEMPLATE_EVENT, "op": op, "template_id": template_id,
+            "ts": datetime.now(UTC).isoformat()}
         if condition is not None:
             payload["condition"] = condition
         if description:
             payload["description"] = description
         if input_schema is not None:
             payload["input_schema"] = input_schema
+        if actor:
+            payload["actor"] = actor
+        if status is not None:
+            payload["status"] = status
         try:
             self._store.append(
                 EventDraft(type=EventType.SYSTEM_CHECKPOINT, payload=payload),
@@ -94,45 +119,119 @@ class ConditionTemplateService:
             tid = p.get("template_id")
             if not isinstance(tid, str) or not tid:
                 continue
-            if p.get("op") == "remove":
+            op = p.get("op")
+            if op == "remove":
                 self._templates.pop(tid, None)
                 continue
-            if p.get("op") == "set" and isinstance(p.get("condition"), dict):
+            if op == "set_status":
+                entry = self._templates.get(tid)
+                if entry is not None and p.get("status") in TEMPLATE_STATUSES:
+                    entry["status"] = p["status"]
+                    entry["updated_at"] = p.get("ts") or entry.get("updated_at")
+                    if p["status"] == "approved":
+                        entry["approved_by"] = p.get("actor") or entry.get(
+                            "approved_by")
+                    elif p.get("actor"):
+                        entry["updated_by"] = p["actor"]
+                continue
+            if op == "set" and isinstance(p.get("condition"), dict):
+                ts = p.get("ts")
+                prev = self._templates.get(tid) or {}
+                status = p.get("status") or "approved"
                 self._templates[tid] = {
                     "template_id": tid,
                     "condition": p["condition"],
                     "description": p.get("description", ""),
                     "input_schema": p.get("input_schema"),
+                    # Events predating the lifecycle carry no status:
+                    # they were operator-registered and thus approved.
+                    "status": status,
+                    "created_by": prev.get("created_by") or p.get("actor"),
+                    "updated_by": p.get("actor"),
+                    "approved_by": (p.get("actor") if status == "approved"
+                                    else prev.get("approved_by")),
+                    "created_at": prev.get("created_at") or ts,
+                    "updated_at": ts,
                 }
 
     # -- registry ----------------------------------------------------
     def register(self, template_id: str, condition: dict,
                  description: str = "",
-                 input_schema: dict | None = None) -> dict:
+                 input_schema: dict | None = None,
+                 status: str = "approved",
+                 actor: str | None = None,
+                 strict: bool | None = None) -> dict:
         """Registers (or replaces) a template. The condition must be valid
         DSL; it is stored verbatim and may use ``$ref`` to read ``input``.
         ``input_schema`` is an optional JSON Schema the task's ``input``
         is validated against at creation time, bounding what the agent
-        may supply to declared parameters."""
+        may supply to declared parameters.
+
+        ``status`` is ``"approved"`` (usable by tasks immediately) or
+        ``"draft"`` (registered but not resolvable until approved via
+        :meth:`set_status`, unless VEXINTER_ALLOW_DRAFT_TEMPLATES is
+        set). ``actor`` records which operator performed the write.
+        ``strict`` (or the VEXINTER_CONDITION_LINT_STRICT deployment
+        flag) turns lint warnings into a rejection."""
         if not isinstance(template_id, str) or not template_id.strip():
             raise ConditionTemplateError("template_id must be a non-empty string")
         if not isinstance(condition, dict):
             raise ConditionTemplateError("condition must be an object")
         if input_schema is not None and not isinstance(input_schema, dict):
             raise ConditionTemplateError("input_schema must be an object")
+        if status not in TEMPLATE_STATUSES:
+            raise ConditionTemplateError(
+                f"status must be one of {TEMPLATE_STATUSES}")
         try:
             validate_condition(condition)
         except ConditionError as e:
             raise ConditionTemplateError(f"invalid condition: {e}")
+        warnings = lint_condition(condition)
+        enforce_strict = _lint_strict() if strict is None else strict
+        if enforce_strict and warnings:
+            raise ConditionTemplateError(
+                "condition failed lint: " + "; ".join(warnings))
         template_id = template_id.strip()
+        now = datetime.now(UTC).isoformat()
+        prev = self._templates.get(template_id) or {}
         entry = {"template_id": template_id, "condition": condition,
                  "description": description or "",
                  "input_schema": input_schema,
-                 "warnings": lint_condition(condition)}
+                 "warnings": warnings,
+                 "status": status,
+                 "created_by": prev.get("created_by") or actor,
+                 "updated_by": actor,
+                 "approved_by": (actor if status == "approved"
+                                 else prev.get("approved_by")),
+                 "created_at": prev.get("created_at") or now,
+                 "updated_at": now}
         self._templates[template_id] = entry
         self._log("set", template_id, condition=condition,
-                  description=description, input_schema=input_schema)
+                  description=description, input_schema=input_schema,
+                  actor=actor, status=status)
         return entry
+
+    def set_status(self, template_id: str, status: str,
+                   actor: str | None = None) -> dict:
+        """Moves a template between ``draft`` and ``approved`` without
+        touching its condition. Approval is what makes a draft
+        resolvable by tasks (see :meth:`effective_condition`)."""
+        if status not in TEMPLATE_STATUSES:
+            raise ConditionTemplateError(
+                f"status must be one of {TEMPLATE_STATUSES}")
+        entry = self._templates.get(template_id)
+        if entry is None:
+            raise ConditionTemplateError(
+                f"unknown condition template: {template_id}")
+        now = datetime.now(UTC).isoformat()
+        entry["status"] = status
+        entry["updated_at"] = now
+        if actor:
+            entry["updated_by"] = actor
+        if status == "approved":
+            entry["approved_by"] = actor or entry.get("approved_by")
+        self._log("set_status", template_id, actor=actor, status=status)
+        return self._with_warnings(entry)
 
     @staticmethod
     def _with_warnings(entry: dict) -> dict:
@@ -165,11 +264,31 @@ class ConditionTemplateService:
              "condition": t["condition"],
              "input_schema": t.get("input_schema"),
              "warnings": t.get("warnings",
-                              lint_condition(t["condition"]))}
+                              lint_condition(t["condition"])),
+             "status": t.get("status", "approved"),
+             "created_by": t.get("created_by"),
+             "updated_by": t.get("updated_by"),
+             "approved_by": t.get("approved_by"),
+             "created_at": t.get("created_at"),
+             "updated_at": t.get("updated_at")}
             for t in self._templates.values()
         ]
 
     # -- task resolution ----------------------------------------------
+    def resolve_condition(self, agent, condition: dict | None,
+                          template_ref, input: dict | None = None
+                          ) -> tuple[dict | None, dict]:
+        """Resolves the concrete condition a task will be verified
+        against, plus its provenance.
+
+        Returns ``(condition, provenance)`` where provenance is
+        ``{"source": "template", "template_id": ..., "template_status":
+        ...}`` for template references and ``{"source": "freeform"}``
+        otherwise. See :meth:`effective_condition` for the policy rules.
+        """
+        cond, prov = self._resolve(agent, condition, template_ref, input)
+        return cond, prov
+
     def effective_condition(self, agent, condition: dict | None,
                             template_ref, input: dict | None = None
                             ) -> dict | None:
@@ -183,11 +302,16 @@ class ConditionTemplateService:
         Returns the resolved condition dict, or ``None`` when neither a
         free-form condition nor a template was supplied. Raises
         ConditionTemplateError when both are supplied, when the reference
-        is unknown, when the agent's condition policy forbids the
-        chosen path, when the input violates the template's schema, or
-        when VEXINTER_CONDITIONS_TEMPLATES_ONLY rejects free-form
-        conditions deployment-wide.
+        is unknown, when the template is still a draft and drafts are
+        not allowed for this caller, when the agent's condition policy
+        forbids the chosen path, when the input violates the template's
+        schema, or when VEXINTER_CONDITIONS_TEMPLATES_ONLY rejects
+        free-form conditions deployment-wide.
         """
+        return self._resolve(agent, condition, template_ref, input)[0]
+
+    def _resolve(self, agent, condition: dict | None,
+                 template_ref, input: dict | None) -> tuple[dict | None, dict]:
         if condition is not None and template_ref is not None:
             raise ConditionTemplateError(
                 "provide either 'condition' or 'condition_template', "
@@ -208,6 +332,14 @@ class ConditionTemplateService:
                     raise ConditionTemplateError(
                         f"agent '{agent.agent_id}' may not use condition "
                         f"template '{tid}'")
+            status = entry.get("status", "approved")
+            agent_strict = bool(getattr(
+                agent, "require_approved_templates", False))
+            if (status != "approved"
+                    and (agent_strict or not _allow_draft_templates())):
+                raise ConditionTemplateError(
+                    f"condition template '{tid}' is '{status}': only "
+                    "operator-approved templates may be referenced")
             schema = entry.get("input_schema")
             if schema is not None:
                 try:
@@ -218,7 +350,9 @@ class ConditionTemplateService:
                     raise ConditionTemplateError(
                         f"input does not match template '{tid}' "
                         f"schema: {e.message}")
-            return entry["condition"]
+            return entry["condition"], {
+                "source": "template", "template_id": tid,
+                "template_status": status}
 
         # Free-form path: deployment flag first, then per-agent policy.
         if condition is not None and _templates_only():
@@ -232,4 +366,4 @@ class ConditionTemplateService:
             raise ConditionTemplateError(
                 f"agent '{agent.agent_id}' must create tasks with a "
                 "registered condition_template, not a free-form condition")
-        return condition
+        return condition, {"source": "freeform"}

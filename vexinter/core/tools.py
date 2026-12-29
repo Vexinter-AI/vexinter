@@ -948,6 +948,8 @@ class Intermediary:
                 payload={
                     "tool": tool,
                     "args": args,
+                    "operation_class":
+                        effective_operation_class(spec).value,
                     "idempotency_key": idem,
                     **probe,
                     "client_key": client_key,

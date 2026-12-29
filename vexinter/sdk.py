@@ -82,9 +82,10 @@ class Task:
         except Exception:  # noqa: BLE001 - unenrolled/dev caller: no policy
             agent_ident = None
         try:
-            self.condition = rt.condition_templates.effective_condition(
-                agent_ident, self.condition, self._condition_template,
-                input=self.input)
+            self.condition, provenance = (
+                rt.condition_templates.resolve_condition(
+                    agent_ident, self.condition, self._condition_template,
+                    input=self.input))
         except ConditionTemplateError as e:
             raise ConditionTemplateError(str(e))
         if self.condition is None:
@@ -95,6 +96,10 @@ class Task:
         run = TaskRun(task_id=new_id("task"), execution_id=new_id("exec"),
                       agent_id=self.agent, objective=self.objective,
                       condition=self.condition, input=self.input,
+                      condition_source=provenance.get("source", ""),
+                      condition_template_id=provenance.get("template_id"),
+                      condition_template_status=(
+                          provenance.get("template_status")),
                       instance_id=(self.principal.instance_id
                                    if self.principal else None),
                       credential_id=(self.principal.credential_id
@@ -106,6 +111,9 @@ class Task:
             execution_id=run.execution_id, agent_id=run.agent_id,
             payload={"objective": run.objective, "condition": run.condition,
                      "condition_template": self._condition_template,
+                     "condition_source": run.condition_source,
+                     "condition_template_status":
+                         run.condition_template_status,
                      "input": run.input, "instance_id": run.instance_id,
                      "credential_id": run.credential_id,
                      "budget": run.budget.model_dump() if run.budget else None}),

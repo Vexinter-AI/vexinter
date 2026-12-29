@@ -64,6 +64,10 @@ class AgentIdentity(BaseModel):
     # templates-only as well).
     condition_templates_only: bool = False
     allowed_condition_templates: set[str] | None = None
+    # When True the agent may only reference templates whose status is
+    # "approved"; draft templates are rejected for it even when the
+    # deployment allows drafts globally (VEXINTER_ALLOW_DRAFT_TEMPLATES).
+    require_approved_templates: bool = False
 
 
 class AgentInstance(BaseModel):
@@ -126,6 +130,7 @@ class IdentityService:
         allowed_recipients: set[str] | None = None,
         condition_templates_only: bool = False,
         allowed_condition_templates: set[str] | None = None,
+        require_approved_templates: bool = False,
     ) -> AgentIdentity:
         if agent_id in self._agents:
             raise IdentityError(f"agent already registered: {agent_id}")
@@ -136,6 +141,7 @@ class IdentityService:
             allowed_recipients=allowed_recipients,
             condition_templates_only=condition_templates_only,
             allowed_condition_templates=allowed_condition_templates,
+            require_approved_templates=require_approved_templates,
         )
         self._agents[agent_id] = a
         self._log(
@@ -157,6 +163,7 @@ class IdentityService:
                     if allowed_condition_templates is not None
                     else None
                 ),
+                "require_approved_templates": require_approved_templates,
             },
         )
         return a
@@ -418,6 +425,8 @@ class IdentityService:
                         if p.get("allowed_condition_templates") is not None
                         else None
                     ),
+                    require_approved_templates=bool(
+                        p.get("require_approved_templates", False)),
                 )
             elif e.type == EventType.INSTANCE_SPAWNED:
                 svc._instances[p["instance_id"]] = AgentInstance(
