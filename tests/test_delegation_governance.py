@@ -9,6 +9,10 @@ the child resolves its own condition -- both at delegation time and
 again when the delegatee turns the sub-task into a task.
 """
 
+import random
+from types import SimpleNamespace
+
+import pytest
 from fastapi.testclient import TestClient
 
 from services.app import make_app
@@ -228,3 +232,133 @@ def test_unenrolled_agents_delegate_freely_in_dev():
     r = _delegate(c, t["task_id"], agent_id="other",
                   condition=FREE_FORM)
     assert r.status_code == 200
+
+
+# === monotonicity as a partial order (property test) ======================
+#
+# The delegation policy lattice has three compared dimensions:
+# condition_templates_only, require_approved_templates (booleans that
+# may only flip False -> True) and allowed_condition_templates (a
+# whitelist that may only shrink; None = unrestricted = loosest).
+# policy_tightens() is the order relation; policy_dict() computes the
+# child's effective policy as the monotone merge of its own agent
+# flags, its tenant policy and the inherited (ancestor) policy.
+
+_TEMPLATES = ["t1", "t2", "t3", "t4", "t5"]
+
+
+def _rand_whitelist(rng):
+    if rng.random() >= 0.6:
+        return None
+    return sorted(rng.sample(_TEMPLATES, rng.randint(0, len(_TEMPLATES))))
+
+
+def _rand_policy(rng):
+    return {
+        "condition_templates_only": rng.random() < 0.5,
+        "require_approved_templates": rng.random() < 0.5,
+        "allowed_condition_templates": _rand_whitelist(rng),
+    }
+
+
+def _rand_agent(rng):
+    return SimpleNamespace(
+        agent_id="a",
+        condition_templates_only=rng.random() < 0.5,
+        require_approved_templates=rng.random() < 0.5,
+        allowed_condition_templates=(
+            set(rng.sample(_TEMPLATES, rng.randint(0, len(_TEMPLATES))))
+            if rng.random() < 0.6 else None))
+
+
+def test_policy_merge_never_loosens_any_dimension():
+    """Random parent/child policy pairs: the child's effective policy
+    must always be at least as tight as the parent's, in every
+    compared dimension."""
+    from vexinter.core.templates import ConditionTemplateService
+    rng = random.Random(20261229)
+    for _ in range(500):
+        parent = _rand_policy(rng)
+        tenant = _rand_policy(rng) if rng.random() < 0.5 else None
+        effective = ConditionTemplateService.policy_dict(
+            _rand_agent(rng), tenant, parent)
+        assert ConditionTemplateService.policy_tightens(
+            parent, effective), (parent, effective)
+
+
+def test_policy_tightening_is_transitive_down_chains():
+    """Multi-level chains: each hop may tighten further but the
+    effective policy at depth N must still tighten the root's -- the
+    grandchild cannot loosen what the grandparent imposed."""
+    from vexinter.core.templates import ConditionTemplateService
+    rng = random.Random(7)
+    root = _rand_policy(rng)
+    effective = root
+    for depth in range(1, 6):
+        tenant = _rand_policy(rng) if rng.random() < 0.5 else None
+        nxt = ConditionTemplateService.policy_dict(
+            _rand_agent(rng), tenant, effective)
+        assert ConditionTemplateService.policy_tightens(
+            effective, nxt), (depth, effective, nxt)
+        assert ConditionTemplateService.policy_tightens(
+            root, nxt), (depth, root, nxt)
+        effective = nxt
+
+
+def test_policy_tightens_order_relation_edges():
+    """The order itself: booleans flip one way, whitelists only
+    shrink, None is the loosest element."""
+    from vexinter.core.templates import ConditionTemplateService as CTS
+    base = {"condition_templates_only": True,
+            "require_approved_templates": False,
+            "allowed_condition_templates": ["t1", "t2"]}
+    # tighter: subset whitelist, approved flag up
+    assert CTS.policy_tightens(base, {
+        "condition_templates_only": True,
+        "require_approved_templates": True,
+        "allowed_condition_templates": ["t1"]})
+    # looser: whitelist widens
+    assert not CTS.policy_tightens(base, {
+        "condition_templates_only": True,
+        "require_approved_templates": False,
+        "allowed_condition_templates": ["t1", "t2", "t3"]})
+    # looser: whitelist dropped entirely
+    assert not CTS.policy_tightens(base, {
+        "condition_templates_only": True,
+        "require_approved_templates": False,
+        "allowed_condition_templates": None})
+    # looser: templates_only flipped back off
+    assert not CTS.policy_tightens(base, {
+        "condition_templates_only": False,
+        "require_approved_templates": True,
+        "allowed_condition_templates": ["t1"]})
+    # unrestricted base accepts anything
+    open_base = {"condition_templates_only": False,
+                 "require_approved_templates": False,
+                 "allowed_condition_templates": None}
+    assert CTS.policy_tightens(open_base, base)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_api_chain_rejects_loosening_at_every_level(seed):
+    """End-to-end: a mid-chain agent cannot smuggle a looser policy to
+    its own children -- the root's whitelist survives two hops."""
+    c = TestClient(_app())
+    _enroll(c, "root", condition_templates_only=True,
+            allowed_condition_templates=["t1"])
+    _enroll(c, "mid", condition_templates_only=False,
+            allowed_condition_templates=["t1", "t2", "t3"])
+    _enroll(c, "leaf")
+    _template(c, "t1")
+    _template(c, "t2", condition=T2_COND)
+    t = _task(c, agent="root", condition=None,
+              condition_template="t1", input={"email": "a@b.c"})
+    s1 = _delegate(c, t["task_id"], agent_id="mid",
+                   condition_template="t1",
+                   input={"email": "a@b.c"}).json()["subtask_id"]
+    # 'mid' allows t2 for itself, but the inherited root whitelist
+    # intersects it away: delegating t2 to 'leaf' must fail.
+    assert _delegate(c, s1, agent_id="leaf",
+                     condition_template="t2").status_code == 403
+    assert _delegate(c, s1, agent_id="leaf", condition=FREE_FORM
+                     ).status_code == 403

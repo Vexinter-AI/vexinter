@@ -361,6 +361,40 @@ class ConditionTemplateService:
             "allowed": allowed,
         }
 
+    @staticmethod
+    def policy_tightens(base: dict, candidate: dict) -> bool:
+        """Order check for the delegation policy lattice.
+
+        ``candidate`` is at least as restrictive as ``base`` iff every
+        compared dimension only tightened:
+
+        - ``condition_templates_only`` and
+          ``require_approved_templates`` may flip False -> True but
+          never True -> False;
+        - ``allowed_condition_templates`` may only shrink: the
+          candidate's whitelist must be a subset of the base's.
+          ``None`` means unrestricted, the loosest element, so a base
+          with no whitelist accepts any candidate whitelist (or none),
+          while a base WITH a whitelist requires the candidate to keep
+          one that is a subset.
+
+        Dimensions NOT compared (see docs): the condition DSL content
+        or its quality, the objective text, inputs, and every
+        non-condition policy (tool allowlists, budgets, recipients).
+        """
+        for key in ("condition_templates_only",
+                    "require_approved_templates"):
+            if base.get(key) and not candidate.get(key):
+                return False
+        base_w = base.get("allowed_condition_templates")
+        cand_w = candidate.get("allowed_condition_templates")
+        if base_w is not None:
+            if cand_w is None:
+                return False
+            if not set(cand_w) <= set(base_w):
+                return False
+        return True
+
     @classmethod
     def policy_dict(cls, agent, tenant_policy: dict | None = None,
                     inherited_policy: dict | None = None) -> dict:

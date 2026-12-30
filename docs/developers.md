@@ -1187,6 +1187,41 @@ what was asserted and which operator template produced it.
   There is no proof that a free-form objective is a faithful
   decomposition of the parent's — treat delegation as a trust boundary
   and prefer approved templates for sensitive work.
+
+#### What monotonicity guarantees — and what it does not
+
+The inherited policy is a partial order over three dimensions, checked
+by `ConditionTemplateService.policy_tightens` and exercised by a
+randomized property test over parent/child policy pairs and multi-level
+chains:
+
+| Dimension | May change | May never change |
+| --- | --- | --- |
+| `condition_templates_only` | `false → true` | `true → false` |
+| `require_approved_templates` | `false → true` | `true → false` |
+| `allowed_condition_templates` | shrink (subset), or appear where the parent had none | widen, or disappear where the parent had one (`None` = unrestricted is the loosest element; whitelists intersect across every source) |
+
+A child policy is computed as the monotone merge of the child's own
+enrollment flags, its tenant policy and the inherited ancestor policy,
+so the effective policy at depth N is always at least as tight as the
+root's — transitively, for chains of any depth.
+
+**Not compared** (honest limits of the guarantee):
+
+- **Condition content and quality.** Two approved templates can differ
+  wildly in rigor; monotonicity does not diff one condition against
+  another. Template quality is a separate concern covered by lint,
+  strict registration and mutation testing (see above).
+- **Free-form conditions.** When free-form is permitted, the child's
+  condition text is not compared to the parent's — only the *permission*
+  to author one is inherited.
+- **Objective semantics.** Whether the sub-task's objective faithfully
+  decomposes the parent's is not decided; the `delegation_chain`
+  records every hop for audit instead.
+- **Non-condition policies.** Tool allowlists, recipients and budgets
+  are per-agent enrollment concerns and are not intersected with the
+  parent's (a sub-task inherits the parent's *budget*, but the
+  delegatee agent's own `allowed_tools` governs what it may invoke).
 - Unenrolled/dev callers (`agent` unknown to the identity service) are
   treated as unrestricted, matching the rest of the fail-open dev mode.
 - **Deployment-wide enforcement**: set
