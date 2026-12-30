@@ -119,3 +119,16 @@ CREATE TABLE IF NOT EXISTS vex_scheduler_lease (
     expires_at TIMESTAMPTZ NOT NULL,
     renewed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Per-attempt claims for scheduled follow-ups: the lease only decides
+-- WHO may run the scheduler loop; this table is the actual mutual
+-- exclusion per unit of work, so a split-brain window cannot execute
+-- the same follow-up attempt twice. Completion is recorded by the
+-- FOLLOWUP_EXECUTED event, not by this row.
+CREATE TABLE IF NOT EXISTS vex_followup_claim (
+    execution_id TEXT NOT NULL,
+    attempt      INT  NOT NULL,
+    owner        TEXT NOT NULL,
+    claimed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (execution_id, attempt)
+);

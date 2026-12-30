@@ -231,20 +231,45 @@ over `env_file`; a single-host `.env` is acceptable for development.
 - **Scheduler placement.** With `VEXINTER_PG_DSN` the follow-up
   scheduler is leader-elected: every replica races an atomic lease
   (`vex_scheduler_lease`, TTL `max(15s, 3 x VEXINTER_SCHEDULER_INTERVAL_S)`)
-  and only the holder runs due follow-ups, so `VEXINTER_SCHEDULER_INTERVAL_S`
-  can be enabled on all replicas. The leader also reconciles its pending
-  queue from the event log every `VEXINTER_SCHEDULER_SYNC_S` seconds
-  (default 30), so a standby that takes over after a leader crash picks
-  up work scheduled by the dead replica without a restart. Without
-  Postgres the scheduler stays per-process: run it on exactly one
-  replica.
+  renewed by a heartbeat independent of tick duration, so
+  `VEXINTER_SCHEDULER_INTERVAL_S` can be enabled on all replicas. The
+  lease is released on shutdown for fast failover, `check()` fails
+  closed on database errors, and leadership is an optimization only:
+  the real mutual exclusion is `vex_followup_claim`, a per-attempt
+  row inserted before each follow-up executes, so a split-brain window
+  (paused leader resumed past its TTL) cannot run the same attempt
+  twice. An attempt claimed but never completed goes stale after
+  `VEXINTER_FOLLOWUP_CLAIM_STALE_S` (default 300s) and is reclaimed
+  through re-verification, never blind re-execution; discards are
+  audited as `followup.discarded` events. The leader also reconciles
+  pending follow-ups from the event log every
+  `VEXINTER_SCHEDULER_SYNC_S` seconds (default 30). Without Postgres
+  the scheduler stays per-process: run it on exactly one replica.
 - **Multi-node messaging.** With `VEXINTER_PG_DSN` the agent-to-agent
   anti-replay sequence state is shared and durable (`vex_api_seq`,
-  monotonic per sender/recipient pair, atomic upsert), so envelopes can
-  arrive at any replica. Without Postgres the sequence floor is
-  per-process: route a given agent pair through a single node. The API
-  itself is safe to replicate for authentication and replay
-  protection (Postgres-backed sequence guard and rate limiting).
+  scoped per sender tenant, monotonic per sender/recipient pair). The
+  accept decision IS the compare-and-swap, committed in the same
+  transaction as the `message.sent` event, so a crash can never
+  advance the sequence for an unstored message or lose a stored one.
+  Caveat: the per-pair floor is strictly increasing, so two honest
+  concurrent sends on the same pair can arrive out of order and the
+  later-arriving lower sequence is rejected as replay: serialize
+  sends per pair or retry with a fresh sequence. Without Postgres the
+  sequence floor is per-process: route a given agent pair through a
+  single node.
+- **Deduplication is cross-replica.** Idempotent task creation
+  (`idempotency_key`) and tool-invocation dedup (`client_key`,
+  `once_per_execution`, retry blocking) serialize their
+  check-then-act sections on a Postgres advisory lock
+  (`dedup_guard`), so two replicas racing the same key cannot both
+  pass the "no prior work" check and double-execute. Execution state
+  transitions were already atomic per execution
+  (`append_state_transition`). Verified by multi-process race tests
+  (`tests/test_replica_pg_proc.py`). Without Postgres the same
+  sections are serialized per-process only: keep idempotent writes
+  on a single node. The API itself is safe to replicate for
+  authentication and replay protection (Postgres-backed sequence
+  guard and rate limiting).
 - **Per-client rate limits are replica-safe.** With
   `VEXINTER_REDIS_URL` the limiter is Redis-backed; without it, a
   Postgres-backed store switches to the event-sourced backend:

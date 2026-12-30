@@ -40,6 +40,7 @@ class EventType(str, Enum):
     CASE_RESOLVED            = "recovery.case_resolved"
     FOLLOWUP_SCHEDULED       = "followup.scheduled"
     FOLLOWUP_EXECUTED        = "followup.executed"
+    FOLLOWUP_DISCARDED       = "followup.discarded"
     MEMORY_RETRIEVED         = "memory.retrieved"
     MEMORY_UPDATED           = "memory.updated"
     CORRECTION_RECORDED      = "correction.recorded"

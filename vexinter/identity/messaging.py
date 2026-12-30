@@ -87,6 +87,16 @@ class MessageService:
         # replica enforces the same anti-replay floor. None keeps the
         # per-process behavior (single-worker deployments).
         self._seq_guard = sequence_guard
+        # Optional tenant resolver for the sequence key: isolates the
+        # anti-replay floor per tenant even if agent ids ever collide
+        # across tenants. None keeps a single global namespace.
+        self._seq_tenant_fn = None
+        # Atomic seq+message append when the store supports it
+        # (PostgresEventStore.append_with_seq): the anti-replay
+        # compare-and-swap and the MESSAGE_SENT event commit in ONE
+        # transaction, so a crash can never advance the sequence for a
+        # message that was not stored (or vice versa).
+        self._atomic_append = getattr(store, "append_with_seq", None)
         self._inboxes: dict[str, list[Envelope]] = {}
         self._sent: dict[str, Event] = {}
         self._received_ids: set[str] = set()
@@ -101,9 +111,9 @@ class MessageService:
         if self._seq_guard is not None:
             self._seed_guard()
 
-    @staticmethod
-    def _seq_key(from_agent: str, to_agent: str) -> str:
-        return f"msgseq|{from_agent}|{to_agent}"
+    def _seq_key(self, from_agent: str, to_agent: str) -> str:
+        tenant = self._seq_tenant(from_agent)
+        return f"msgseq|{tenant}|{from_agent}|{to_agent}"
 
     def set_sequence_guard(self, guard) -> None:
         """Installs (or replaces) the shared sequence guard after
@@ -113,26 +123,65 @@ class MessageService:
         if guard is not None:
             self._seed_guard()
 
+    def set_seq_tenant_fn(self, fn) -> None:
+        """Installs a resolver ``agent_id -> tenant_id`` used to scope
+        the anti-replay sequence key. Called with the SENDER's agent
+        id; a missing tenant yields an empty segment (global scope).
+        Re-seeds the guard when one is already installed: the seq key
+        embeds the tenant, so keys written before this resolver
+        existed live under a different namespace."""
+        self._seq_tenant_fn = fn
+        if self._seq_guard is not None:
+            self._seed_guard()
+
+    def _seq_tenant(self, agent_id: str) -> str:
+        if self._seq_tenant_fn is None:
+            return ""
+        try:
+            return self._seq_tenant_fn(agent_id) or ""
+        except Exception:  # noqa: BLE001 - tenant lookup is best-effort
+            return ""
+
     def _seed_guard(self) -> None:
         for (frm, to), seq in self._last_seq.items():
             self._seq_guard.advance_if_greater(
                 self._seq_key(frm, to), seq)
 
     def send(self, env: Envelope) -> Envelope:
+        # When the store can commit the anti-replay compare-and-swap
+        # atomically with the MESSAGE_SENT event, the authoritative
+        # sequence check moves into the append itself.
+        atomic = (self._seq_guard is not None
+                  and self._atomic_append is not None)
         try:
-            self._verify(env)
-        except Rejection as r:
-            self._reject(env, r)
+            self._verify(env, defer_seq_advance=atomic)
+        except Rejection as rej:
+            self._reject(env, rej)
             raise
-        ev = self._store.append(EventDraft(
+        draft = EventDraft(
             type=EventType.MESSAGE_SENT, agent_id=env.header.from_agent,
             task_id=env.header.task_id, execution_id=env.header.execution_id,
             payload={"message_id": env.header.message_id,
                      "to": env.header.to_agent,
                      "sequence": env.header.sequence,
                      "body_hash": env.body_hash,
-                     "envelope": env.model_dump(mode="json")}),
-            stream=self._stream_for(env.header.task_id))
+                     "envelope": env.model_dump(mode="json")})
+        if atomic and self._atomic_append is not None:
+            pair = (env.header.from_agent, env.header.to_agent)
+            ev = self._atomic_append(
+                draft, self._stream_for(env.header.task_id),
+                self._seq_key(*pair), env.header.sequence)
+            if ev is None:
+                rep = Rejection(RejectionReason.REPLAY,
+                                f"sequence {env.header.sequence} "
+                                "already seen")
+                self._reject(env, rep)
+                raise rep
+            self._last_seq[pair] = max(
+                self._last_seq.get(pair, 0), env.header.sequence)
+        else:
+            ev = self._store.append(
+                draft, stream=self._stream_for(env.header.task_id))
         self._sent[env.header.message_id] = ev
         inbox = self._inboxes.setdefault(env.header.to_agent, [])
         inbox.append(env)
@@ -219,7 +268,7 @@ class MessageService:
                 inbox.append(Envelope(**p["envelope"]))
         del inbox[:-_MAX_INBOX_PER_AGENT]
 
-    def _verify(self, env: Envelope):
+    def _verify(self, env: Envelope, defer_seq_advance: bool = False):
         try:
             cred = self._ids.assert_credential_valid(env.header.from_credential)
         except IdentityError as e:
@@ -255,13 +304,13 @@ class MessageService:
             raise Rejection(RejectionReason.NOT_AUTHORIZED,
                             f"{env.header.from_agent} cannot write to "
                             f"{env.header.to_agent}")
-        if self._seq_guard is not None:
+        if self._seq_guard is not None and not defer_seq_advance:
             if not self._seq_guard.advance_if_greater(
                     self._seq_key(*pair), env.header.sequence):
                 raise Rejection(RejectionReason.REPLAY,
                                 f"sequence {env.header.sequence} "
                                 "already seen")
-        else:
+        elif self._seq_guard is None:
             self._last_seq[pair] = env.header.sequence
 
     def _reject(self, env: Envelope, r: Rejection) -> None:
@@ -306,9 +355,10 @@ class MessageService:
                 EventQuery(types={EventType.MESSAGE_SENT}, limit=1_000_000)):
             p = e.payload or {}
             pair = (e.agent_id or "", str(p.get("to") or ""))
-            if p.get("sequence"):
+            seq = p.get("sequence")
+            if isinstance(seq, int) and not isinstance(seq, bool):
                 self._last_seq[pair] = max(self._last_seq.get(pair, 0),
-                                           p["sequence"])
+                                           seq)
             # Inbox envelopes are NOT restored here: pending_for()
             # hydrates them lazily per agent to bound memory.
 

@@ -66,6 +66,14 @@ class InMemoryEventStore:
             self._head[stream] = (ev.seq, ev.this_hash)
             return ev
 
+    def dedup_guard(self, key: str):
+        """Serializes a dedup check-then-act section across threads.
+
+        Single-process deployments only need in-process mutual
+        exclusion; multi-replica deployments get the same guarantee
+        from PostgresEventStore.dedup_guard (advisory lock)."""
+        return self._lock
+
     def append_state_transition(self, draft: EventDraft, stream: str,
                                 execution_id: str, target) -> Event:
         """Atomically validate-and-append an EXECUTION_STATE_CHANGED event.

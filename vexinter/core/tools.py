@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
@@ -832,47 +833,19 @@ class Intermediary:
             )
             raise
 
-        if spec.once_per_execution and not retry_authorized:
-            prev_inv = self._previous_success(ctx, tool, args)
-            if prev_inv is not None:
-                inv_prev, ret_prev = prev_inv
-                p = ret_prev.payload or {}
-                self._store.append(
-                    EventDraft(
-                        type=EventType.TOOL_REPLAYED,
-                        task_id=ctx.task_id,
-                        execution_id=ctx.execution_id,
-                        agent_id=ctx.agent_id,
-                        caused_by=inv_prev.id,
-                        payload={
-                            "tool": tool,
-                            "reason": "once_per_execution",
-                            "client_key": client_key,
-                            "invoked_event": inv_prev.id,
-                            "returned_event": ret_prev.id,
-                            "replayed_by": {
-                                "agent_id": ctx.agent_id,
-                                "instance_id": ctx.instance_id,
-                                "credential_id": ctx.credential_id,
-                            },
-                        },
-                    ),
-                    stream=ctx.stream,
-                )
-                return ToolResult(
-                    data=p.get("data"),
-                    ok=True,
-                    error=p.get("error"),
-                    provenance=Provenance(
-                        tool=tool, invoked_event=inv_prev.id, returned_event=ret_prev.id
-                    ),
-                )
-
-        if client_key is not None:
-            prev = self._find_by_client_key(ctx, tool, client_key, args)
-            if prev is not None:
-                inv_prev, ret_prev = prev
-                if ret_prev is not None and (ret_prev.payload or {}).get("ok"):
+        # Serialize dedup-check -> TOOL_INVOKED-append across
+        # workers: without this, two replicas racing the same
+        # client_key (or a repeated non-idempotent call) both pass
+        # the "no prior invocation" check and double-execute.
+        _dg = getattr(self._store, "dedup_guard", None)
+        _dctx = (_dg(sha256_hex(
+            f"{ctx.execution_id}|{tool}|{canonical_json(args)}"))
+            if _dg is not None else contextlib.nullcontext())
+        with _dctx:
+            if spec.once_per_execution and not retry_authorized:
+                prev_inv = self._previous_success(ctx, tool, args)
+                if prev_inv is not None:
+                    inv_prev, ret_prev = prev_inv
                     p = ret_prev.payload or {}
                     self._store.append(
                         EventDraft(
@@ -883,6 +856,7 @@ class Intermediary:
                             caused_by=inv_prev.id,
                             payload={
                                 "tool": tool,
+                                "reason": "once_per_execution",
                                 "client_key": client_key,
                                 "invoked_event": inv_prev.id,
                                 "returned_event": ret_prev.id,
@@ -900,68 +874,104 @@ class Intermediary:
                         ok=True,
                         error=p.get("error"),
                         provenance=Provenance(
-                            tool=tool,
-                            invoked_event=inv_prev.id,
-                            returned_event=ret_prev.id,
+                            tool=tool, invoked_event=inv_prev.id, returned_event=ret_prev.id
                         ),
                     )
-                if ret_prev is None and not spec.supports_idempotency:
-                    raise AmbiguousInvocationError(
-                        f"a prior invocation of {tool} with this key did not "
-                        "record a result and the tool is not "
-                        "idempotent: it is unknown whether the effect "
-                        "happened; verify the state before retrying"
-                    )
 
-        elif (
-            not spec.supports_idempotency
-            and effective_operation_class(spec) != OperationClass.READ
-            and not retry_authorized
-            and self._retry_blocked(ctx, tool, args)
-        ):
-            raise AmbiguousInvocationError(
-                f"a prior identical invocation of {tool} did not record "
-                "a result and the tool is not idempotent: it is unknown "
-                "whether the effect happened; verify the state before "
-                "retrying"
+            if client_key is not None:
+                prev = self._find_by_client_key(ctx, tool, client_key, args)
+                if prev is not None:
+                    inv_prev, ret_prev = prev
+                    if ret_prev is not None and (ret_prev.payload or {}).get("ok"):
+                        p = ret_prev.payload or {}
+                        self._store.append(
+                            EventDraft(
+                                type=EventType.TOOL_REPLAYED,
+                                task_id=ctx.task_id,
+                                execution_id=ctx.execution_id,
+                                agent_id=ctx.agent_id,
+                                caused_by=inv_prev.id,
+                                payload={
+                                    "tool": tool,
+                                    "client_key": client_key,
+                                    "invoked_event": inv_prev.id,
+                                    "returned_event": ret_prev.id,
+                                    "replayed_by": {
+                                        "agent_id": ctx.agent_id,
+                                        "instance_id": ctx.instance_id,
+                                        "credential_id": ctx.credential_id,
+                                    },
+                                },
+                            ),
+                            stream=ctx.stream,
+                        )
+                        return ToolResult(
+                            data=p.get("data"),
+                            ok=True,
+                            error=p.get("error"),
+                            provenance=Provenance(
+                                tool=tool,
+                                invoked_event=inv_prev.id,
+                                returned_event=ret_prev.id,
+                            ),
+                        )
+                    if ret_prev is None and not spec.supports_idempotency:
+                        raise AmbiguousInvocationError(
+                            f"a prior invocation of {tool} with this key did not "
+                            "record a result and the tool is not "
+                            "idempotent: it is unknown whether the effect "
+                            "happened; verify the state before retrying"
+                        )
+
+            elif (
+                not spec.supports_idempotency
+                and effective_operation_class(spec) != OperationClass.READ
+                and not retry_authorized
+                and self._retry_blocked(ctx, tool, args)
+            ):
+                raise AmbiguousInvocationError(
+                    f"a prior identical invocation of {tool} did not record "
+                    "a result and the tool is not idempotent: it is unknown "
+                    "whether the effect happened; verify the state before "
+                    "retrying"
+                )
+
+            if spec.supports_idempotency:
+                idem = idempotency_key or client_key or self._resolve_key(ctx, tool, args)
+            else:
+                idem = None
+
+            probe = (
+                {"probe_before": self._probe(spec, args)}
+                if spec.effect_probe is not None and not spec.supports_idempotency
+                else {}
             )
-
-        if spec.supports_idempotency:
-            idem = idempotency_key or client_key or self._resolve_key(ctx, tool, args)
-        else:
-            idem = None
-
-        probe = (
-            {"probe_before": self._probe(spec, args)}
-            if spec.effect_probe is not None and not spec.supports_idempotency
-            else {}
-        )
-        op_id = new_id("op")
-        inv = self._store.append(
-            EventDraft(
-                type=EventType.TOOL_INVOKED,
-                task_id=ctx.task_id,
-                execution_id=ctx.execution_id,
-                agent_id=ctx.agent_id,
-                operation_id=op_id,
-                depends_on=depends_on or [],
-                payload={
-                    "tool": tool,
-                    "args": args,
-                    "operation_class":
-                        effective_operation_class(spec).value,
-                    "idempotency_key": idem,
-                    **probe,
-                    "client_key": client_key,
-                    "invoked_by": {
-                        "agent_id": ctx.agent_id,
-                        "instance_id": ctx.instance_id,
-                        "credential_id": ctx.credential_id,
+            op_id = new_id("op")
+            inv = self._store.append(
+                EventDraft(
+                    type=EventType.TOOL_INVOKED,
+                    task_id=ctx.task_id,
+                    execution_id=ctx.execution_id,
+                    agent_id=ctx.agent_id,
+                    operation_id=op_id,
+                    depends_on=depends_on or [],
+                    payload={
+                        "tool": tool,
+                        "args": args,
+                        "operation_class":
+                            effective_operation_class(spec).value,
+                        "idempotency_key": idem,
+                        **probe,
+                        "client_key": client_key,
+                        "invoked_by": {
+                            "agent_id": ctx.agent_id,
+                            "instance_id": ctx.instance_id,
+                            "credential_id": ctx.credential_id,
+                        },
                     },
-                },
-            ),
-            stream=ctx.stream,
-        )
+                ),
+                stream=ctx.stream,
+            )
 
         # Guardrails: hard limits are checked BEFORE the adapter runs so
         # every attempt (including ones that raise) counts toward

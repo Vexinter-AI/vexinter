@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -48,6 +49,17 @@ class FollowupScheduler:
         self._recovery, self._tracker = recovery, tracker
         self._pending: list[_Pending] = []
         self._lock = threading.RLock()
+        # Per-attempt mutual exclusion (Postgres deployments only):
+        # the scheduler lease decides who runs the loop, this claim is
+        # what actually prevents two replicas from executing the same
+        # attempt during a split-brain window. Stores without the
+        # method (in-memory, single process) skip claiming.
+        self._claim = getattr(store, "claim_followup_attempt", None)
+        try:
+            self._claim_stale_s = float(
+                os.environ.get("VEXINTER_FOLLOWUP_CLAIM_STALE_S", "300"))
+        except ValueError:
+            self._claim_stale_s = 300.0
 
     def schedule(self, run: TaskRun, delay_s: float, reason: str,
                  deadline: datetime | None = None) -> None:
@@ -78,6 +90,15 @@ class FollowupScheduler:
             if p.due_at > t:
                 keep.append(p)
                 continue
+            attempt_no = p.attempts + 1
+            if (self._claim is not None
+                    and not self._claim(p.run.execution_id, attempt_no,
+                                        self._claim_stale_s)):
+                # Another replica owns this attempt (or a stale claim
+                # has not expired yet): skip it this tick, keep it
+                # pending so a later tick or the new owner can run it.
+                keep.append(p)
+                continue
             v = self._verifier.verify(p.run)
             if self._tracker is not None:
                 target = state_from_verdict(v.status, v.provisional)
@@ -90,7 +111,7 @@ class FollowupScheduler:
                 type=EventType.FOLLOWUP_EXECUTED, task_id=p.run.task_id,
                 execution_id=p.run.execution_id,
                 payload={"reason": p.reason, "status": v.status,
-                         "attempt": p.attempts + 1,
+                         "attempt": attempt_no,
                          "verify_read_delta_s": v.verify_read_delta_s,
                          "bound_exceeded": v.bound_exceeded,
                          "deadline_expired": deadline_expired}),
@@ -146,6 +167,13 @@ class FollowupScheduler:
                 ejecutadas.setdefault(e.execution_id, []).append(e)
         by_exec = {r.execution_id: r for r in runs.values()}
         have = {p.run.execution_id for p in self._pending}
+        # Discarded items never enter _pending, so without this set the
+        # same FOLLOWUP_DISCARDED event would be re-appended on every
+        # sync tick.
+        ya_descartados = {
+            e.execution_id for e in self._store.query(EventQuery(
+                types={EventType.FOLLOWUP_DISCARDED},
+                limit=1_000_000)) if e.execution_id}
         added = 0
         for eid, ev in agendadas.items():
             if eid in have:
@@ -164,6 +192,18 @@ class FollowupScheduler:
                 except (TypeError, ValueError):
                     deadline = None
             if deadline is None and n >= self.MAX_RESTORED_ATTEMPTS:
+                # Discarded, not silently dropped: the log records that
+                # this follow-up exhausted its attempts before this
+                # worker ever saw it.
+                if eid not in ya_descartados:
+                    ya_descartados.add(eid)
+                    self._store.append(EventDraft(
+                        type=EventType.FOLLOWUP_DISCARDED,
+                        task_id=run.task_id, execution_id=run.execution_id,
+                        payload={"reason": "attempts_exhausted",
+                                 "executed_attempts": n,
+                                 "scheduled_reason": p.get("reason", "")}),
+                        stream=run.stream)
                 continue
             if hechas and (hechas[-1].payload or {}).get("status") == "met":
                 continue

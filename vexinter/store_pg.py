@@ -23,7 +23,7 @@ MIGRATIONS_DIR = SCHEMA_PATH.parent / "migrations"
 # Version of sql/schema.sql applied by init_schema. Bump it whenever the
 # schema changes in a way old code cannot tolerate; init_schema refuses to
 # run older code against a newer database.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _row_to_event(row) -> Event:
@@ -42,9 +42,26 @@ class PostgresEventStore:
         from psycopg_pool import ConnectionPool
         self._pool = ConnectionPool(dsn, min_size=min_size, max_size=max_size,
                                    open=True)
+        # Advisory locks are session-scoped, so dedup_guard must hold
+        # its connection for the whole guarded section. Using the main
+        # pool for that could deadlock (guard holders starving the
+        # work connections they need inside the section), so locks get
+        # their own small pool.
+        self._dedup_pool = ConnectionPool(dsn, min_size=0, max_size=4,
+                                          open=True)
+        # Identity of this process as a background worker: used to
+        # attribute scheduler-lease and follow-up claims so two
+        # replicas never share an owner id.
+        import os
+        import socket
+        import uuid
+        self._worker_id = (
+            f"{socket.gethostname()}:{os.getpid()}:"
+            f"{uuid.uuid4().hex[:8]}")
 
     def close(self) -> None:
         self._pool.close()
+        self._dedup_pool.close()
 
     @staticmethod
     def _lock_stream(conn, stream: str) -> tuple[int, str]:
@@ -82,6 +99,83 @@ class PostgresEventStore:
         with self._pool.connection() as conn, conn.transaction():
             seq, prev = self._lock_stream(conn, stream)
             return self._insert_event(conn, draft, stream, seq, prev)
+
+    def append_with_seq(self, draft: EventDraft, stream: str,
+                        seq_key: str, seq: int) -> Event | None:
+        """Atomically appends ``draft`` iff ``seq`` exceeds the stored
+        anti-replay floor for ``seq_key`` (compare-and-swap on
+        ``vex_api_seq`` inside the SAME transaction as the event
+        insert).
+
+        Returns the appended Event, or ``None`` when the sequence was
+        rejected — in which case NOTHING was written: the sequence is
+        never advanced for a message that was not stored, and a stored
+        message always has its sequence advanced. This closes the
+        crash window between "advance seq" and "record message"."""
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "INSERT INTO vex_api_seq (k, last_seq) VALUES (%s, %s) "
+                "ON CONFLICT (k) DO UPDATE SET last_seq = EXCLUDED.last_seq "
+                "WHERE vex_api_seq.last_seq < EXCLUDED.last_seq "
+                "RETURNING last_seq", (seq_key, seq)).fetchone()
+            if row is None:
+                return None
+            s, prev = self._lock_stream(conn, stream)
+            return self._insert_event(conn, draft, stream, s, prev)
+
+    # -- follow-up attempt claims --------------------------------------
+
+    def claim_followup_attempt(self, execution_id: str, attempt: int,
+                               stale_after_s: float = 300.0) -> bool:
+        """Claims one follow-up attempt for this process.
+
+        The scheduler leader lease only decides WHO may run the loop;
+        this per-attempt row is the actual mutual exclusion, so even a
+        split-brain window (paused leader resumed after TTL expiry)
+        cannot execute the same attempt twice. A claim goes stale after
+        ``stale_after_s`` so an attempt interrupted mid-flight (crash
+        between claim and FOLLOWUP_EXECUTED) can be reclaimed — the
+        reclaiming replica then re-verifies rather than trusting a
+        half-finished attempt. The same owner may always re-claim its
+        own attempt (e.g. after a transient verifier error)."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO vex_followup_claim "
+                "(execution_id, attempt, owner, claimed_at) "
+                "VALUES (%s, %s, %s, now()) "
+                "ON CONFLICT (execution_id, attempt) DO UPDATE SET "
+                "owner = EXCLUDED.owner, claimed_at = now() "
+                "WHERE vex_followup_claim.owner = EXCLUDED.owner "
+                "OR vex_followup_claim.claimed_at < now() - "
+                "make_interval(secs => %s::float8) "
+                "RETURNING owner",
+                (execution_id, attempt, self._worker_id,
+                 stale_after_s)).fetchone()
+        return row is not None and row[0] == self._worker_id
+
+    def dedup_guard(self, key: str):
+        """Serializes a dedup check-then-act section across replicas.
+
+        Takes a session-level Postgres advisory lock on a dedicated
+        pooled connection for the duration of the ``with`` block, so a
+        check followed by an append cannot interleave with another
+        replica doing the same for the same key. The lock is released
+        explicitly (and automatically if the session dies)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _guard():
+            with self._dedup_pool.connection() as conn:
+                conn.execute(
+                    "SELECT pg_advisory_lock(hashtextextended(%s, 0))",
+                    (key,))
+                try:
+                    yield
+                finally:
+                    conn.execute(
+                        "SELECT pg_advisory_unlock("
+                        "hashtextextended(%s, 0))", (key,))
+        return _guard()
 
     def append_state_transition(self, draft: EventDraft, stream: str,
                                 execution_id: str, target) -> Event:
@@ -324,31 +418,61 @@ class PostgresSchedulerLease:
 
     def __init__(self, store: PostgresEventStore, name: str = "followups",
                  ttl_s: float = 30.0, owner: str | None = None):
-        import os
-        import socket
         import uuid
         self._pool = store._pool
         self._name = name
         self._ttl_ms = max(1, int(ttl_s * 1000))
+        self.ttl_s = ttl_s
         self._owner = owner or (
-            f"{socket.gethostname()}:{os.getpid()}:"
-            f"{uuid.uuid4().hex[:8]}")
+            f"{store._worker_id}:{uuid.uuid4().hex[:8]}")
 
     @property
     def owner(self) -> str:
         return self._owner
 
     def check(self) -> bool:
-        """True when this process holds (or just acquired) the lease."""
-        with self._pool.connection() as conn:
-            row = conn.execute(
-                "INSERT INTO vex_scheduler_lease (name, owner, expires_at) "
-                "VALUES (%s, %s, now() + %s * interval '1 millisecond') "
-                "ON CONFLICT (name) DO UPDATE SET "
-                "owner = EXCLUDED.owner, "
-                "expires_at = EXCLUDED.expires_at, renewed_at = now() "
-                "WHERE vex_scheduler_lease.expires_at < now() "
-                "OR vex_scheduler_lease.owner = EXCLUDED.owner "
-                "RETURNING owner",
-                (self._name, self._owner, self._ttl_ms)).fetchone()
+        """True when this process holds (or just acquired) the lease.
+
+        Runs in autocommit so ``now()`` is the statement time, and
+        FAILS CLOSED: any database error returns False (this replica
+        stops scheduling) instead of reusing a stale positive result.
+        The lease is an optimization, not the safety mechanism — the
+        per-attempt claim in ``vex_followup_claim`` is what actually
+        prevents duplicate execution across a split-brain window."""
+        try:
+            with self._pool.connection() as conn:
+                conn.autocommit = True
+                try:
+                    row = conn.execute(
+                        "INSERT INTO vex_scheduler_lease (name, owner, "
+                        "expires_at) VALUES (%s, %s, now() + %s * "
+                        "interval '1 millisecond') ON CONFLICT (name) DO "
+                        "UPDATE SET owner = EXCLUDED.owner, "
+                        "expires_at = EXCLUDED.expires_at, "
+                        "renewed_at = now() WHERE "
+                        "vex_scheduler_lease.expires_at < now() "
+                        "OR vex_scheduler_lease.owner = EXCLUDED.owner "
+                        "RETURNING owner",
+                        (self._name, self._owner,
+                         self._ttl_ms)).fetchone()
+                finally:
+                    conn.autocommit = False
+        except Exception:  # noqa: BLE001 - fail closed on DB errors
+            return False
         return row is not None and row[0] == self._owner
+
+    def release(self) -> None:
+        """Gives the lease up immediately (shutdown/SIGTERM) so a
+        standby takes over without waiting for the TTL to expire.
+        Only deletes the row when THIS process is the owner."""
+        try:
+            with self._pool.connection() as conn:
+                conn.autocommit = True
+                try:
+                    conn.execute(
+                        "DELETE FROM vex_scheduler_lease WHERE name = %s "
+                        "AND owner = %s", (self._name, self._owner))
+                finally:
+                    conn.autocommit = False
+        except Exception:  # noqa: BLE001,S110 - best-effort release
+            pass

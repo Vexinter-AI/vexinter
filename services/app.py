@@ -26,7 +26,7 @@ import os
 import re
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -1262,8 +1262,17 @@ def make_app(
             raise HTTPException(422, f"invalid condition: {e}")
 
         # Serialized so two concurrent retries of the same
-        # idempotency_key cannot both pass the dedup check.
+        # idempotency_key cannot both pass the dedup check. The thread
+        # lock covers this process; the store dedup guard extends the
+        # same guarantee across replicas (advisory lock on Postgres).
         with task_create_lock:
+            if b.idempotency_key:
+                _dg = getattr(rt.store, "dedup_guard", None)
+                _scope = sha256_hex(f"{agent}|{b.idempotency_key}")
+                with (_dg(f"taskcreate|{_scope}")
+                      if _dg is not None else nullcontext()):
+                    return _create_task(b, _p, agent, provenance,
+                                        subtask=delegated_sub)
             return _create_task(b, _p, agent, provenance,
                                 subtask=delegated_sub)
 
@@ -3445,16 +3454,27 @@ def make_app(
     # agent-to-agent anti-replay global (not per-process), and the
     # scheduler lease ensures only one replica runs due follow-ups.
     scheduler_lease = None
+    scheduler_lease_ttl = 30.0
     if _is_pg:
         from vexinter.store_pg import (
             PostgresSchedulerLease,
             PostgresSequenceGuard,
         )
+        # Scope the anti-replay sequence floor per tenant (sender's
+        # tenant), so agent-id collisions across tenants can never
+        # share a replay window. The tenant resolver MUST be installed
+        # before the guard: the seq key embeds the tenant and the
+        # guard is seeded from the log-restored floors under that key.
+        def _seq_tenant(agent_id: str) -> str:
+            t = tenant_svc.tenant_of_agent(agent_id)
+            return t.tenant_id if t is not None else ""
+        rt.messaging.set_seq_tenant_fn(_seq_tenant)
         rt.messaging.set_sequence_guard(PostgresSequenceGuard(store))
+        scheduler_lease_ttl = max(
+            15.0, scheduler_interval * 3 if scheduler_interval > 0
+            else 30.0)
         scheduler_lease = PostgresSchedulerLease(
-            store,
-            ttl_s=max(15.0, scheduler_interval * 3
-                      if scheduler_interval > 0 else 30.0))
+            store, ttl_s=scheduler_lease_ttl)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -3462,15 +3482,33 @@ def make_app(
         if notify_dispatcher is not None:
             await notify_dispatcher.start()
         sched_task = None
+        lease_task = None
+        lease_leader = {"v": False}
         if scheduler_interval > 0:
+            if scheduler_lease is not None:
+                # Heartbeat: renews (or takes over an expired) lease on
+                # its own cadence, independent of how long run_due
+                # takes. check() fails closed, so a database error
+                # flips the flag and scheduling stops rather than
+                # continuing on a stale "leader" result.
+                async def _lease_heartbeat() -> None:
+                    period = max(1.0, scheduler_lease_ttl / 3.0)
+                    while True:
+                        await asyncio.sleep(period)
+                        try:
+                            lease_leader["v"] = await asyncio.to_thread(
+                                scheduler_lease.check)
+                        except Exception:  # noqa: BLE001 - fail closed
+                            lease_leader["v"] = False
+                lease_task = asyncio.create_task(_lease_heartbeat())
+
             async def _scheduler_loop() -> None:
                 last_sync = 0.0
                 while True:
                     await asyncio.sleep(scheduler_interval)
                     try:
                         if (scheduler_lease is not None
-                                and not await asyncio.to_thread(
-                                    scheduler_lease.check)):
+                                and not lease_leader["v"]):
                             continue  # another replica holds the lease
                         now_m = time.monotonic()
                         if now_m - last_sync >= scheduler_sync_s:
@@ -3491,8 +3529,13 @@ def make_app(
         try:
             yield
         finally:
-            if sched_task is not None:
-                sched_task.cancel()
+            for t in (sched_task, lease_task):
+                if t is not None:
+                    t.cancel()
+            if scheduler_lease is not None:
+                # Fast failover: give the lease up on shutdown instead
+                # of making standbys wait out the TTL.
+                await asyncio.to_thread(scheduler_lease.release)
             if notify_dispatcher is not None:
                 await notify_dispatcher.stop()
             log_audit_event("server_shutdown", "system", "server",
