@@ -27,6 +27,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -151,10 +152,26 @@ class _Ctl:
 
 
 def _spawn(mode: str, *args) -> subprocess.Popen:
-    return subprocess.Popen(
+    # stderr goes to a file, not DEVNULL: when a worker dies early the
+    # traceback is the only way to tell an infra flake from a real bug.
+    fd, err_path = tempfile.mkstemp(
+        prefix=f"pgw-{mode}-", suffix=".log")
+    err = os.fdopen(fd, "w")
+    p = subprocess.Popen(
         [sys.executable, _WORKER, mode, _DSN,
          *[str(a) for a in args]],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=err)
+    err.close()
+    p._stderr_path = err_path  # type: ignore[attr-defined]
+    return p
+
+
+def _err_tail(p: subprocess.Popen, limit: int = 2000) -> str:
+    try:
+        with open(p._stderr_path, errors="replace") as f:  # type: ignore[attr-defined]
+            return f.read()[-limit:]
+    except OSError:
+        return "<no stderr>"
 
 
 def _store():
@@ -286,7 +303,8 @@ def test_sigkill_mid_attempt_reclaimed_and_completed_once():
                     f"iter {i}: victim never claimed"
                 victim.kill()          # SIGKILL between claim and executed
                 victim.wait(timeout=10)
-                assert victim.returncode == -signal.SIGKILL
+                assert victim.returncode == -signal.SIGKILL, \
+                    f"iter {i}: victim stderr:\n{_err_tail(victim)}"
             finally:
                 if victim.poll() is None:
                     victim.kill()
@@ -297,7 +315,8 @@ def test_sigkill_mid_attempt_reclaimed_and_completed_once():
             try:
                 follower.wait(timeout=40)
                 assert follower.returncode == 0, \
-                    f"iter {i}: follower rc={follower.returncode}"
+                    f"iter {i}: follower rc={follower.returncode}\n" \
+                    f"{_err_tail(follower)}"
             finally:
                 if follower.poll() is None:
                     follower.kill()
@@ -549,13 +568,19 @@ def _free_port() -> int:
 
 
 def _spawn_serve(*args) -> subprocess.Popen:
-    return subprocess.Popen(
+    fd, err_path = tempfile.mkstemp(prefix="pgw-serve-", suffix=".log")
+    err = os.fdopen(fd, "w")
+    p = subprocess.Popen(
         [sys.executable, _WORKER, "serve", _DSN,
          *[str(a) for a in args]],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=err)
+    err.close()
+    p._stderr_path = err_path  # type: ignore[attr-defined]
+    return p
 
 
-def _wait_ready(port: int, timeout: float = 300.0) -> None:
+def _wait_ready(port: int, timeout: float = 300.0,
+                proc: subprocess.Popen | None = None) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -565,7 +590,8 @@ def _wait_ready(port: int, timeout: float = 300.0) -> None:
                     return
         except Exception:
             time.sleep(0.5)
-    raise TimeoutError(f"service on :{port} not ready")
+    tail = f"\nworker stderr:\n{_err_tail(proc)}" if proc else ""
+    raise TimeoutError(f"service on :{port} not ready{tail}")
 
 
 def _post_json(port: int, path: str, payload: dict) -> tuple[int, dict]:
@@ -602,8 +628,8 @@ def test_http_multireplica_idempotent_create():
     _enroll(agent_id)
     procs = [_spawn_serve(p, "0") for p in ports]
     try:
-        for p in ports:
-            _wait_ready(p)
+        for p, proc in zip(ports, procs):
+            _wait_ready(p, proc=proc)
         from concurrent.futures import ThreadPoolExecutor
         for r in range(_HTTP_ROUNDS):
             body = {"agent": agent_id, "objective": "http-race",
@@ -651,7 +677,7 @@ def test_service_restart_recovers_scheduled_followup():
     proc_a = _spawn_serve(port_a, "2.0", "1", "2")
     proc_b = None
     try:
-        _wait_ready(port_a)
+        _wait_ready(port_a, proc=proc_a)
         status, created = _post_json(port_a, "/v1/tasks", {
             "agent": agent_id, "objective": "restart-me",
             "condition": {"op": "exists", "system": "no-such-system",
@@ -670,7 +696,7 @@ def test_service_restart_recovers_scheduled_followup():
         proc_a.wait(timeout=30)
 
         proc_b = _spawn_serve(port_b, "2.0", "1", "2")
-        _wait_ready(port_b)
+        _wait_ready(port_b, proc=proc_b)
 
         store = _store()
         try:

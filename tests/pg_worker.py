@@ -280,6 +280,13 @@ def mode_createhit(dsn, wid, agent_id, prefix, rounds, port):
     os.environ.setdefault("VEXINTER_ADMIN_TOKEN",
                           "test-token-12345-67890abcdef")
     os.environ.setdefault("VEXINTER_DEV_MODE", "1")
+    # These workers exist to race task creation, not to exercise the
+    # rate limiter. With a PG store the limiter is distributed and
+    # SHARED across replicas, so hundreds of barrier-synced POSTs as
+    # 'anonymous' exhaust the default bucket and every replica gets
+    # 429. Disable it for the test.
+    os.environ["VEXINTER_RATE_LIMIT_RPS"] = "100000"
+    os.environ["VEXINTER_RATE_LIMIT_BURST"] = "100000"
     from fastapi.testclient import TestClient
 
     from services.app import make_app
@@ -299,7 +306,7 @@ def mode_createhit(dsn, wid, agent_id, prefix, rounds, port):
             "input": {},
             "idempotency_key": f"{prefix}-{r}"})
         if resp.status_code != 200:
-            return f"err{resp.status_code}"
+            return f"err{resp.status_code}:{resp.text[:120]}"
         return resp.json().get("task_id", "?")
 
     try:
@@ -324,6 +331,10 @@ def mode_serve(dsn, port, followup_delay_s="30", sched_interval_s="0",
     os.environ["VEXINTER_ALLOW_VOLATILE_GDPR_INDEX"] = "1"
     os.environ["VEXINTER_SCHEDULER_INTERVAL_S"] = str(sched_interval_s)
     os.environ["VEXINTER_SCHEDULER_SYNC_S"] = str(sched_sync_s)
+    # Same as createhit: real replicas share the distributed rate
+    # limiter through the PG store; the idempotency race would trip it.
+    os.environ["VEXINTER_RATE_LIMIT_RPS"] = "100000"
+    os.environ["VEXINTER_RATE_LIMIT_BURST"] = "100000"
     import uvicorn
 
     from services.app import make_app
