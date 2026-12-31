@@ -114,7 +114,7 @@ def test_task_budget_reaches_the_invocation_tracker():
     t = _task(c, max_tokens=0)      # 0 tokens allowed: exceeded immediately
     r = _invoke(c, t["task_id"], "crm.create_customer",
                 {"name": "Ana", "email": "ana@x.co"})
-    assert r.status_code == 422    # BudgetExceededError boundary
+    assert r.status_code == 429    # BudgetExceededError is a ceiling stop
 
 
 def test_task_without_budget_gets_service_defaults_and_a_warning():
@@ -289,3 +289,80 @@ def test_quota_warning_at_80_percent():
                    for w in at_80.get("warnings", []))
     finally:
         TIER_DEFINITIONS[Tier.COMMUNITY] = original
+
+
+# ── ceiling-stop outcome ─────────────────────────────────────────────────
+
+def test_max_steps_limit_event_carries_structured_stop(monkeypatch):
+    """A ceiling stop is a first-class record, not an error string:
+    kind plus the counters that tripped, so callers and aggregators
+    can tell 'ran out of steps' from 'crashed'."""
+    monkeypatch.setenv("VEXINTER_MAX_STEPS", "2")
+    store = InMemoryEventStore()
+    c = TestClient(_app(store))
+    t = _task(c)
+    for i in range(2):
+        r = _invoke(c, t["task_id"], "crm.create_customer",
+                    {"name": f"U{i}", "email": f"u{i}@x.co"})
+        assert r.status_code == 200
+    r = _invoke(c, t["task_id"], "crm.create_customer",
+                {"name": "U2", "email": "u2@x.co"})
+    assert r.status_code == 429
+    evs = store.query(EventQuery(
+        types={EventType.EXECUTION_LIMIT_EXCEEDED},
+        execution_id=t["execution_id"]))
+    assert len(evs) == 1
+    p = evs[0].payload
+    assert p["kind"] == "max_steps"
+    assert p["steps"] == 2 and p["max_steps"] == 2
+    assert "deadline_s" in p and "elapsed_s" in p
+
+
+def test_budget_stop_emits_limit_event_with_spent_and_limit():
+    """Budget exhaustion records the same EXECUTION_LIMIT_EXCEEDED
+    event type (kind='budget') with spent vs limit, so every ceiling
+    stop is one query away."""
+    store = InMemoryEventStore()
+    c = TestClient(_app(store))
+    t = _task(c, max_tokens=0)
+    r = _invoke(c, t["task_id"], "crm.create_customer",
+                {"name": "Ana", "email": "ana@x.co"})
+    assert r.status_code == 429
+    evs = store.query(EventQuery(
+        types={EventType.EXECUTION_LIMIT_EXCEEDED},
+        execution_id=t["execution_id"]))
+    assert len(evs) == 1
+    p = evs[0].payload
+    assert p["kind"] == "budget"
+    assert p["max_tokens"] == 0
+    assert "spent_tokens" in p and "spent_usd" in p
+
+
+def test_aggregate_results_surfaces_ceiling_stop():
+    """The delegating parent sees WHY a subtask stopped, structured,
+    instead of reconstructing it from error strings."""
+    from vexinter.core.events import EventDraft
+    from vexinter.core.multiagent import (
+        AgentMessaging,
+        MultiAgentOrchestrator,
+        SubTaskManager,
+    )
+    store = InMemoryEventStore()
+    manager = SubTaskManager(store, task_runner_factory=lambda: None)
+    orch = MultiAgentOrchestrator(manager, AgentMessaging(store))
+    sub = orch.run_parallel(
+        parent_task_id="task1", parent_execution_id="exec_parent",
+        parent_agent_id="agent1",
+        steps=[{"agent_id": "agent2", "objective": "o",
+                "condition": {}, "input": {}}])[0]
+    manager.start_subtask(sub.id, "exec_child")
+    manager.fail_subtask(sub.id, "budget_limit")
+    store.append(EventDraft(
+        type=EventType.EXECUTION_LIMIT_EXCEEDED,
+        execution_id="exec_child", agent_id="agent2",
+        payload={"kind": "budget", "detail": "max_tokens",
+                 "spent_tokens": 10, "max_tokens": 0}), stream="s")
+    out = orch.aggregate_results("task1")
+    assert out["failed_count"] == 1
+    assert out["ceiling_stops"][sub.id]["kind"] == "budget"
+    assert out["ceiling_stops"][sub.id]["max_tokens"] == 0

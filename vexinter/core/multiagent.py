@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any
 
 from .events import EventDraft, EventType, new_id
-from .store import InMemoryEventStore
+from .store import EventQuery, InMemoryEventStore
 
 
 class SubTaskStatus(str, Enum):
@@ -255,6 +255,21 @@ class SubTaskManager:
                 subtask.status = SubTaskStatus.CANCELLED
                 subtask.completed_at = time.time()
 
+    def latest_limit_stop(self, execution_id: str) -> dict | None:
+        """Latest ceiling-stop record for an execution, if any.
+
+        EXECUTION_LIMIT_EXCEEDED is emitted for every way an
+        execution can run out of room (max_steps, deadline, budget);
+        the payload carries the structured stop reason so callers
+        can tell "ran out of budget" from "crashed" without parsing
+        error strings."""
+        evs = self._store.query(EventQuery(
+            types={EventType.EXECUTION_LIMIT_EXCEEDED},
+            execution_id=execution_id, limit=10))
+        if not evs:
+            return None
+        return dict(evs[-1].payload or {})
+
     def get_pending_subtasks(self, parent_task_id: str) -> list[SubTask]:
         with self._lock:
             return [s for s in self.get_subtasks_for_task(parent_task_id)
@@ -436,12 +451,21 @@ class MultiAgentOrchestrator:
         completed = [s for s in subtasks if s.status == SubTaskStatus.COMPLETED]
         failed = [s for s in subtasks if s.status == SubTaskStatus.FAILED]
         
+        ceiling_stops = {}
+        for s in subtasks:
+            eid = s.execution_id
+            if eid is None:
+                continue
+            stop = self._subtasks.latest_limit_stop(eid)
+            if stop is not None:
+                ceiling_stops[s.id] = stop
         return {
             "completed_count": len(completed),
             "failed_count": len(failed),
             "total_count": len(subtasks),
             "results": {s.id: s.result for s in completed},
             "errors": {s.id: s.error for s in failed},
+            "ceiling_stops": ceiling_stops,
         }
 
     def notify_agents(self, task_id: str, from_agent: str, to_agents: list[str],

@@ -837,6 +837,26 @@ below; "just retry" and "give up after N" are both wrong defaults.
   the promise: `bound_exceeded` on the verdict and the
   `verify_bound_violations` / `followup_deadline_giveups` metrics in
   `/metrics` flag adapters whose declared bound does not hold.
+  Per-adapter honesty is broken out too:
+  `bound_exceeded_by_system`, `bound_verdict_rate_by_system` and
+  `bound_redeclare_review` attribute violations to the system whose
+  `eventual` reads participated in exceeded verdicts. When a system's
+  exceeded-verdict count reaches `VEXINTER_BOUND_REDECLARE_MIN_EXCEEDED`
+  (3 by default) it lands in `bound_redeclare_review` and the
+  `VexinterBoundRedeclareReview` alert fires: the declared bound no
+  longer holds in production and must be re-declared honestly (or the
+  adapter fixed). Vexinter never widens a bound on its own.
+
+  Re-declaration is an explicit, logged operator act:
+  `POST /v1/admin/bounds/{system}` with `{"staleness_bound_s": <seconds|null>}`
+  mutates the adapter's declared promise and appends a
+  `BOUND_REDECLARED` event (`old_bound_s`/`new_bound_s`, stream
+  `"bounds"`). The event is the durable record: on boot the runtime
+  replays the latest declaration per system, so a restart cannot
+  silently revert it, and the review metrics count only verdicts newer
+  than the last re-declaration — old violations remain as evidence but
+  stop grading the new promise. `GET /v1/admin/bounds` lists the
+  current declared bound per system.
 - `within_window` converts *known-lagging* sources into provisional
   `met` verdicts with a scheduled re-check, the right tool when the
   system settles on its own.
@@ -1375,8 +1395,26 @@ event (hashes and counters only, never raw arguments), and every worker
 replays peers' deltas before enforcing, so limits hold when an
 execution's calls spread across API replicas on a shared event store.
 
-Violations abort the execution with an `EXECUTION_LIMIT` audit event;
-the task can then be recovered or completed manually.
+Violations abort the execution with an `EXECUTION_LIMIT_EXCEEDED`
+audit event and the API answers 429; the task can then be recovered
+or completed manually.
+
+Every ceiling stop — `max_steps`, `deadline`, or token/USD budget —
+records the same event type with a structured payload, so the stop
+reason is data, not an error string:
+
+- `kind`: `max_steps`, `deadline` or `budget`.
+- Hard limits carry `steps`, `max_steps`, `elapsed_s`, `deadline_s`.
+- Budget stops carry `spent_tokens`, `max_tokens`, `spent_usd`,
+  `max_usd` (the `cost.event` ledger entry is written too).
+
+`GET /v1/tasks/{id}/delegation/aggregate` surfaces the latest stop
+per sub-task under `ceiling_stops`, so a parent agent can tell "the
+child ran out of inherited budget" from "the child crashed" instead
+of parsing error strings — and should not retry a ceiling stop with
+a fresh budget. A run stopped early has earned no success: partial
+work stays `inconclusive`/`not_met` until the condition itself says
+otherwise.
 
 The governance path itself is cheap: a median of 3.0 ms per task
 lifecycle without failures and 6.9 ms when the verify → recover →
@@ -1522,6 +1560,7 @@ Three credential types, used in different planes:
 | `GET /v1/tasks/{id}/subtasks` | List subtasks |
 | `POST /v1/tasks/{id}/mcp/invoke` | Invoke an MCP-proxied tool |
 | `POST /v1/tasks/{id}/delegation/{sequential,parallel}` | Multi-agent delegation |
+| `GET /v1/tasks/{id}/delegation/aggregate` | Aggregated subtask results (incl. `ceiling_stops`) |
 | `GET/POST /v1/tasks/{id}/messages` | Agent-to-agent signed messages |
 | `POST /v1/cases/{id}/decide` | Human-in-the-loop decision |
 | `GET /v1/tasks/{id}/hitl/pending` | Pending HITL cases |
@@ -1534,7 +1573,8 @@ Three credential types, used in different planes:
 
 Admin plane (all under `X-Vex-Admin` or the SPA cookie):
 `/v1/admin/summary`, `/v1/admin/tasks/{id}`, `/v1/admin/tenants*`
-(CRUD, suspend/activate, members, agent binding), `/v1/identity/*`
+(CRUD, suspend/activate, members, agent binding), `/v1/admin/bounds*`
+(staleness-bound re-declaration), `/v1/identity/*`
 (agent enrollment, instances, credentials, rotation), `/v1/cases*`,
 `/v1/chains/verify`, `/v1/metrics`.
 
@@ -1543,6 +1583,10 @@ event log on each scrape (no process-local counters). Beyond the
 core counters it exports `vexinter_false_negatives_total`,
 `vexinter_verify_bound_violations_total`,
 `vexinter_followup_deadline_giveups_total`,
+`vexinter_bound_exceeded_by_system{system}`,
+`vexinter_bound_verdict_rate_by_system{system}` and
+`vexinter_bound_redeclare_review{system}` (1 while a system's bound
+violations require re-declaration),
 `vexinter_verdict_unmodeled_reasons_total`,
 `vexinter_verdict_actions{action}` and the HITL backlog gauges
 `vexinter_hitl_pending_cases{tool}` /

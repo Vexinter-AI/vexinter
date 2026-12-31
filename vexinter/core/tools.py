@@ -272,6 +272,28 @@ class SourceRouter:
         bound = getattr(adapter, "staleness_bound_s", None)
         return float(bound) if bound else None
 
+    def set_staleness_bound(self, system: str,
+                            bound_s: float | None) -> float | None:
+        """Re-declares the read-after-write bound for a system.
+
+        Operator action only: the runtime records a BOUND_REDECLARED
+        event so metrics can tell which violations belong to the old
+        promise and which grade the new one. Returns the previous
+        declared bound. Setting on the adapter's inner object when the
+        router holds a fault-injector wrapper keeps the declaration
+        with the real adapter."""
+        adapter = self._by_system.get(system)
+        if adapter is None:
+            raise SourceUnavailable(f"unknown system: {system!r}")
+        old = self.staleness_bound(system)
+        target = getattr(adapter, "_base", adapter)
+        target.staleness_bound_s = bound_s
+        return old
+
+    def declared_bounds(self) -> dict[str, float | None]:
+        """Current staleness bound promise per known system."""
+        return {s: self.staleness_bound(s) for s in self._by_system}
+
 
 class CallContext(BaseModel):
     agent_id: str
@@ -987,7 +1009,12 @@ class Intermediary:
                     execution_id=ctx.execution_id,
                     agent_id=ctx.agent_id,
                     payload={"kind": ele.kind, "detail": ele.detail,
-                             "tool": tool},
+                             "tool": tool,
+                             "steps": len(tracker.call_records),
+                             "max_steps": tracker.max_steps,
+                             "elapsed_s": round(
+                                 tracker.elapsed_seconds, 3),
+                             "deadline_s": tracker.deadline_s},
                 ),
                 stream=ctx.stream,
             )
@@ -1024,7 +1051,7 @@ class Intermediary:
         metric = tracker.add_metric(res.data)
 
         # Check the budget
-        exceeded, _reason = tracker.check_budget()
+        exceeded, budget_reason = tracker.check_budget()
 
         # Durable ledger entry: other workers rebuild this execution's
         # guardrail state from these events (multi-replica deployments).
@@ -1034,6 +1061,27 @@ class Intermediary:
 
         if exceeded:
             tracker.record_budget_event(self._store)
+            # Same ceiling-stop record as hard limits, kind="budget":
+            # callers and aggregators read one event type for every
+            # way an execution can run out of room.
+            self._store.append(
+                EventDraft(
+                    type=EventType.EXECUTION_LIMIT_EXCEEDED,
+                    task_id=ctx.task_id,
+                    execution_id=ctx.execution_id,
+                    agent_id=ctx.agent_id,
+                    payload={"kind": "budget",
+                             "detail": budget_reason or "budget exceeded",
+                             "tool": tool,
+                             "spent_tokens": tracker.total_tokens,
+                             "max_tokens": tracker.budget.max_tokens,
+                             "spent_usd": float(tracker.total_cost),
+                             "max_usd": (float(tracker.budget.max_usd)
+                                         if tracker.budget.max_usd
+                                         else None)},
+                ),
+                stream=ctx.stream,
+            )
             raise BudgetExceededError(
                 "budget_limit", tracker.total_cost, tracker.budget.max_usd or Decimal(0)
             )

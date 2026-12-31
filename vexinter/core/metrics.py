@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections import Counter, defaultdict
 from collections.abc import Collection
 from datetime import UTC, datetime
@@ -85,6 +86,54 @@ def compute_metrics(store) -> dict:
         1 for e in events
         if e.type == EventType.FOLLOWUP_EXECUTED
         and (e.payload or {}).get("deadline_expired"))
+    # Per-adapter bound honesty. `bound_exceeded` is a verdict-level
+    # flag driven by the slowest staleness promise in the evidence, so
+    # attribution is approximate: a system is credited when an
+    # eventual-consistency read of it appears in an exceeded verdict
+    # (strong reads promise read-your-writes and cannot break a bound).
+    # Only verdicts NEWER than the system's last BOUND_REDECLARED count:
+    # a re-declaration is the resolution of the review flag, so old
+    # violations stay as evidence but stop grading the new promise.
+    last_redeclared: dict[str, datetime] = {}
+    for e in events:
+        if e.type == EventType.BOUND_REDECLARED and e.payload:
+            s = e.payload.get("system")
+            if s and (s not in last_redeclared
+                      or e.ts > last_redeclared[s]):
+                last_redeclared[s] = e.ts
+    eventual_by_verdict = []
+    for e in events:
+        if e.type != EventType.VERIFIER_VERDICT or not e.payload:
+            continue
+        systems = set()
+        for ev in (e.payload.get("evidence") or []):
+            s = ev.get("system")
+            if not s or (ev.get("consistency") or "unknown") != "eventual":
+                continue
+            cutoff = last_redeclared.get(s)
+            if cutoff is not None and e.ts <= cutoff:
+                continue
+            systems.add(s)
+        eventual_by_verdict.append((e, systems))
+    verdicts_by_system: Counter = Counter()
+    bound_by_system: Counter = Counter()
+    for e, systems in eventual_by_verdict:
+        for s in systems:
+            verdicts_by_system[s] += 1
+        if (e.payload or {}).get("bound_exceeded"):
+            for s in systems:
+                bound_by_system[s] += 1
+    bound_rate_by_system = {
+        s: (bound_by_system[s] / verdicts_by_system[s]
+            if verdicts_by_system[s] else 0.0)
+        for s in verdicts_by_system}
+    # Sustained violations mean the declared staleness bound does not
+    # hold: the operator must re-declare it (or fix the adapter). The
+    # system never widens the bound itself.
+    redeclare_min = int(os.environ.get(
+        "VEXINTER_BOUND_REDECLARE_MIN_EXCEEDED", "3"))
+    redeclare_review = sorted(
+        s for s, n in bound_by_system.items() if n >= redeclare_min)
     return {
         "executions": len(by_exec),
         "final_states": dict(final),
@@ -107,6 +156,12 @@ def compute_metrics(store) -> dict:
         "unmodeled_reasons": dict(unmodeled_reasons),
         "verify_bound_violations": bound_violations,
         "followup_deadline_giveups": deadline_giveups,
+        "bound_exceeded_by_system": dict(bound_by_system),
+        "bound_verdict_rate_by_system": bound_rate_by_system,
+        "bound_redeclare_review": redeclare_review,
+        "bound_redeclare_min_exceeded": redeclare_min,
+        "bound_last_redeclared": {
+            s: ts.isoformat() for s, ts in last_redeclared.items()},
     }
 
 

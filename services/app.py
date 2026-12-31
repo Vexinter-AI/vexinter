@@ -75,10 +75,12 @@ from vexinter.core.tools import (
     CallContext,
     ExecutionLimitError,
     IndeterminateOutcome,
+    SourceUnavailable,
     UnknownToolError,
 )
 from vexinter.core.verifier import VerdictResult
 from vexinter.identity import OperatorRole, Rejection, b64d
+from vexinter.models.budget import BudgetExceededError
 
 MAX_SKEW_S = 300.0
 
@@ -149,6 +151,10 @@ class CompleteBody(BaseModel):
 
 class PlanBody(BaseModel):
     plan: dict
+
+
+class BoundBody(BaseModel):
+    staleness_bound_s: float | None = None
 
 
 class EventBody(BaseModel):
@@ -1559,6 +1565,8 @@ def make_app(
             raise HTTPException(502, f"indeterminate outcome: {e}")
         except ExecutionLimitError as e:
             raise HTTPException(429, str(e))
+        except BudgetExceededError as e:
+            raise HTTPException(429, str(e))
         except Exception as e:  # noqa: BLE001 - error boundary: converted to result/log
             raise HTTPException(422, str(e))
         return {
@@ -1684,6 +1692,8 @@ def make_app(
         except IndeterminateOutcome as e:
             raise HTTPException(502, f"indeterminate outcome: {e}")
         except ExecutionLimitError as e:
+            raise HTTPException(429, str(e))
+        except BudgetExceededError as e:
             raise HTTPException(429, str(e))
         except Exception as e:  # noqa: BLE001 - error boundary: converted to result/log
             raise HTTPException(422, str(e))
@@ -2850,6 +2860,25 @@ def make_app(
             raise HTTPException(404, f"unknown condition template: {template_id}")
         return {"removed": template_id}
 
+    # === Staleness bound re-declaration ===
+
+    @app.get("/v1/admin/bounds", dependencies=[Depends(require_admin)])
+    def bounds_list():
+        return {"bounds": rt.router.declared_bounds()}
+
+    @app.post("/v1/admin/bounds/{system}",
+              dependencies=[Depends(require_admin)])
+    def bounds_redeclare(system: str, b: BoundBody,
+                         operator: str | None = Depends(require_admin)):
+        try:
+            result = rt.redeclare_staleness_bound(system, b.staleness_bound_s)
+        except SourceUnavailable as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        result["actor"] = operator or "dev"
+        return result
+
     # === Tenants (multi-tenancy) ===
 
     @app.post("/v1/admin/tenants", dependencies=[Depends(require_admin)])
@@ -3212,6 +3241,27 @@ def make_app(
                 "Verifier verdicts by action",
                 "action",
                 m.get("verdict_actions", {}),
+            ),
+            (
+                "vexinter_bound_exceeded_by_system",
+                "counter",
+                "Verdicts that broke the declared staleness bound, by system",
+                "system",
+                m.get("bound_exceeded_by_system", {}),
+            ),
+            (
+                "vexinter_bound_verdict_rate_by_system",
+                "gauge",
+                "Share of a system's eventual-read verdicts that broke the bound",
+                "system",
+                m.get("bound_verdict_rate_by_system", {}),
+            ),
+            (
+                "vexinter_bound_redeclare_review",
+                "gauge",
+                "Systems whose bound violations require re-declaration",
+                "system",
+                {s: 1 for s in m.get("bound_redeclare_review", [])},
             ),
             (
                 "vexinter_hitl_pending_cases",

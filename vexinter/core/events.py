@@ -76,6 +76,11 @@ class EventType(str, Enum):
     AGENT_MESSAGE_SENT       = "agent.message.sent"
     AGENT_MESSAGE_RECEIVED   = "agent.message.received"
     SYSTEM_CHECKPOINT        = "system.checkpoint"
+    # Staleness bound re-declaration: an operator explicitly revises a
+    # system's declared read-after-write promise. Bound-violation
+    # metrics count only verdicts newer than the latest redeclaration,
+    # so the review flag reflects the CURRENT promise, not history.
+    BOUND_REDECLARED         = "bound.redeclared"
 
 
 # Export constants for compatibility
@@ -95,6 +100,7 @@ SUB_TASK_COMPLETED = EventType.SUB_TASK_COMPLETED
 AGENT_MESSAGE_SENT = EventType.AGENT_MESSAGE_SENT
 AGENT_MESSAGE_RECEIVED = EventType.AGENT_MESSAGE_RECEIVED
 SYSTEM_CHECKPOINT = EventType.SYSTEM_CHECKPOINT
+BOUND_REDECLARED = EventType.BOUND_REDECLARED
 
 
 class EventDraft(BaseModel):

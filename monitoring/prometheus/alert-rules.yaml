@@ -53,6 +53,22 @@ groups:
             contract is broken; verdicts resting on those reads are
             weaker than they look.
 
+      - alert: VexinterBoundRedeclareReview
+        expr: vexinter_bound_redeclare_review > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: verification
+        annotations:
+          summary: "Adapter staleness bound requires re-declaration"
+          description: >-
+            System {{ $labels.system }} accumulated enough
+            bound_exceeded verdicts to trip the re-declaration
+            threshold (VEXINTER_BOUND_REDECLARE_MIN_EXCEEDED).
+            Its declared staleness_bound_s no longer holds in
+            production: re-declare it honestly or fix the adapter.
+            Vexinter never widens the bound on its own.
+
       - alert: VexinterFollowupDeadlineGiveup
         expr: increase(vexinter_followup_deadline_giveups_total[15m]) > 0
         for: 0m

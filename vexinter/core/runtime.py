@@ -7,6 +7,7 @@ import sys
 from ..identity import IdentityAwareAuthorizer, IdentityService, MessageService
 from .coordinated import CoordinatedRecovery
 from .coordinator import Coordinator
+from .events import EventDraft, EventType
 from .followup import FollowupScheduler
 from .memory import LessonExtractor, MemoryDecay, MemoryIndex, MemoryService
 from .multiagent import AgentMessaging, MultiAgentOrchestrator, SubTaskManager
@@ -24,10 +25,15 @@ from .policy import PolicyEngine
 from .recovery import HumanDecisionQueue, RecoveryEngine
 from .redteam import RedTeamEngine
 from .statemachine import ExecutionTracker
-from .store import InMemoryEventStore
+from .store import EventQuery, InMemoryEventStore
 from .taskrun import TaskRun
 from .templates import ConditionTemplateService
-from .tools import Intermediary, SourceRouter, StaticAuthorizer
+from .tools import (
+    Intermediary,
+    SourceRouter,
+    SourceUnavailable,
+    StaticAuthorizer,
+)
 from .verifier import Verifier
 
 
@@ -53,6 +59,26 @@ class LocalRuntime:
         wrapped_adapters = [
             self.redteam.wrap_adapter(a.system, a) for a in adapters]
         self.router = SourceRouter(wrapped_adapters)
+        # Re-apply recorded staleness-bound re-declarations: the
+        # BOUND_REDECLARED event is the durable promise, the adapter
+        # attribute is only its in-memory projection. Without this a
+        # restart would silently revert an operator's re-declaration
+        # while the log still claimed it happened.
+        latest_bounds: dict[str, tuple] = {}
+        for e in self.store.query(EventQuery(
+                types={EventType.BOUND_REDECLARED}, limit=10000)):
+            p = e.payload or {}
+            s = p.get("system")
+            if not s or "new_bound_s" not in p:
+                continue
+            if s not in latest_bounds or e.ts > latest_bounds[s][0]:
+                latest_bounds[s] = (e.ts, p["new_bound_s"])
+        for s, (_, nb) in latest_bounds.items():
+            try:
+                self.router.set_staleness_bound(
+                    s, float(nb) if nb is not None else None)
+            except SourceUnavailable:
+                pass  # adapter removed since the declaration
         self.verifier = Verifier(self.store, self.router)
         if authorizer is None:
             authorizer = (IdentityAwareAuthorizer(self.identity)
@@ -200,6 +226,24 @@ class LocalRuntime:
         """Component health check, delegates to the real probes
         (liveness/readiness/startup) instead of a hardcoded HEALTHY."""
         return self.health_checker.full_health().status
+
+    def redeclare_staleness_bound(self, system: str,
+                                  bound_s: float | None) -> dict:
+        """Operator re-declaration of a system's read-after-write bound.
+
+        The only sanctioned way to change the promise: it mutates the
+        adapter, appends a BOUND_REDECLARED event (old/new bound) and
+        lets bound-violation metrics grade only verdicts newer than
+        this declaration. Vexinter never widens a bound on its own."""
+        if bound_s is not None and bound_s < 0:
+            raise ValueError("staleness_bound_s must be >= 0 or None")
+        old = self.router.set_staleness_bound(system, bound_s)
+        self.store.append(EventDraft(
+            type=EventType.BOUND_REDECLARED,
+            payload={"system": system, "old_bound_s": old,
+                     "new_bound_s": bound_s}), stream="bounds")
+        return {"system": system, "old_bound_s": old,
+                "new_bound_s": bound_s}
 
     def _create_task_run(self, task_id: str, execution_id: str, agent_id: str,
                           objective: str, condition: dict, input: dict,
