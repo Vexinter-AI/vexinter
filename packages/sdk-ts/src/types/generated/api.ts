@@ -19,6 +19,10 @@ export interface AuthLoginBody {
   args?: Record<string, unknown>;
 }
 
+export interface BoundBody {
+  staleness_bound_s?: number | unknown;
+}
+
 export interface CollaboratorBody {
   agent: string;
 }
@@ -419,6 +423,12 @@ export type ConditionTemplateSetStatusV1AdminConditionTemplatesTemplateIdStatusP
 export type ConditionTemplateGetV1AdminConditionTemplatesTemplateIdGetResponse = unknown;
 
 export type ConditionTemplateDeleteV1AdminConditionTemplatesTemplateIdDeleteResponse = unknown;
+
+export type BoundsListV1AdminBoundsGetResponse = unknown;
+
+export type BoundsRedeclareV1AdminBoundsSystemPostRequest = BoundBody;
+
+export type BoundsRedeclareV1AdminBoundsSystemPostResponse = unknown;
 
 export type CreateTenantV1AdminTenantsPostRequest = TenantBody;
 

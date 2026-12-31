@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Vexinter",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/health": {
@@ -3157,6 +3157,113 @@
         }
       }
     },
+    "/v1/admin/bounds": {
+      "get": {
+        "summary": "Bounds List",
+        "operationId": "bounds_list_v1_admin_bounds_get",
+        "parameters": [
+          {
+            "name": "x-vex-admin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Vex-Admin"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/bounds/{system}": {
+      "post": {
+        "summary": "Bounds Redeclare",
+        "operationId": "bounds_redeclare_v1_admin_bounds__system__post",
+        "parameters": [
+          {
+            "name": "system",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "System"
+            }
+          },
+          {
+            "name": "x-vex-admin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Vex-Admin"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoundBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/tenants": {
       "post": {
         "summary": "Create Tenant",
@@ -4786,6 +4893,23 @@
           "token"
         ],
         "title": "AuthLoginBody"
+      },
+      "BoundBody": {
+        "properties": {
+          "staleness_bound_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Staleness Bound S"
+          }
+        },
+        "type": "object",
+        "title": "BoundBody"
       },
       "CollaboratorBody": {
         "properties": {

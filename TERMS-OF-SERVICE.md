@@ -427,4 +427,4 @@ Web: `https://vexinter.com`
 
 ---
 
-*End of Terms of Service v1.0*
+*End of Terms of Service v1.1*

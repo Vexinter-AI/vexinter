@@ -438,4 +438,4 @@ subscribers; they are intentionally absent from this tree.
 
 ---
 
-_v1.0.0, December 2026
+_v1.1.0, December 2026
